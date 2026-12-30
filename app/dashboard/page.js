@@ -112,7 +112,6 @@ export default function DashboardPage() {
   useEffect(() => {
     if (!sessionReady) return;
     refresh();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionReady, sessionUser?.id, sessionUser?.is_admin]);
 
   const filteredRows = useMemo(() => rows.filter((row) => withinDays(row.sent_at, days)), [rows, days]);

@@ -1,10 +1,11 @@
 "use client";
 
-import { use, useEffect, useMemo, useState } from "react";
+import { use, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { FileText, ListChecks, Sparkles } from "lucide-react";
+import { CalendarClock, FileText, ListChecks, Sparkles } from "lucide-react";
 import ThinkingDisplay from "../../../components/ThinkingDisplay";
+import TaskPostStudio from "../../../components/tasks/TaskPostStudio";
 import { getCurrentSessionId, getCurrentUserId } from "../../../lib/getCurrentUserId";
 import {
   ChildRecordsTable,
@@ -106,6 +107,36 @@ export default function TaskDetailPage({ params }) {
   const resolvedParams = use(params);
   const taskId = decodeURIComponent(resolvedParams?.id || "");
   const returnTo = String(searchParams.get("returnTo") || "").trim();
+  const requestedTab = String(searchParams.get("tab") || "").trim();
+  const [activeTab, setActiveTab] = useState(
+    requestedTab === "post" || requestedTab === "ai-guide" || requestedTab === "related"
+      ? requestedTab
+      : "details"
+  );
+  const [taskPosts, setTaskPosts] = useState([]);
+  const [loadingTaskPosts, setLoadingTaskPosts] = useState(true);
+  const [linkedinConnected, setLinkedinConnected] = useState(false);
+  const [linkedinName, setLinkedinName] = useState("");
+
+  const loadTaskPosts = useCallback(async () => {
+    if (!taskId || taskId === "undefined") return [];
+    setLoadingTaskPosts(true);
+    try {
+      const postsRes = await fetch(`/api/task-posts?taskId=${encodeURIComponent(taskId)}`);
+      const postsData = await postsRes.json();
+      if (postsRes.ok && Array.isArray(postsData?.posts)) {
+        setTaskPosts(postsData.posts);
+        setLinkedinConnected(Boolean(postsData.linkedinConnected));
+        setLinkedinName(postsData.linkedinDisplayName || "");
+        return postsData.posts;
+      }
+    } catch {
+      // ignore
+    } finally {
+      setLoadingTaskPosts(false);
+    }
+    return [];
+  }, [taskId]);
 
   const assignee = useMemo(() => {
     if (!task?.assignee_id) return null;
@@ -198,6 +229,7 @@ export default function TaskDetailPage({ params }) {
         if (!userRes.ok || userData?.error) throw new Error(userData?.error || "Failed to load users.");
         setTask(taskResult.task);
         setUsers(Array.isArray(userData.users) ? userData.users : []);
+        await loadTaskPosts();
         if (taskResult?.task?.campaign_id) {
           try {
             const relRes = await fetch(`/api/tasks?campaignId=${encodeURIComponent(taskResult.task.campaign_id)}&sortBy=created_at&sortOrder=desc`);
@@ -216,7 +248,13 @@ export default function TaskDetailPage({ params }) {
       }
     };
     load();
-  }, [taskId]);
+  }, [taskId, loadTaskPosts]);
+
+  useEffect(() => {
+    const onPublished = () => loadTaskPosts();
+    window.addEventListener("task-post-published", onPublished);
+    return () => window.removeEventListener("task-post-published", onPublished);
+  }, [loadTaskPosts]);
 
   useEffect(() => {
     if (!taskId) return undefined;
@@ -428,7 +466,8 @@ export default function TaskDetailPage({ params }) {
       }
       left={
         <LightningRecordTabs
-          defaultTab="details"
+          activeTab={activeTab}
+          onChange={setActiveTab}
           tabs={[
             {
               id: "details",
@@ -523,6 +562,24 @@ export default function TaskDetailPage({ params }) {
                     </div>
                   </div>
                 </div>
+              ),
+            },
+            {
+              id: "post",
+              label: "Post & Schedule",
+              icon: CalendarClock,
+              count: taskPosts.length,
+              content: (
+                <TaskPostStudio
+                  task={task}
+                  currentUserName={assignee?.name || "Marketing Team"}
+                  initialPostId={searchParams.get("postId") || ""}
+                  externalPosts={taskPosts}
+                  externalLoadingPosts={loadingTaskPosts}
+                  externalLinkedinConnected={linkedinConnected}
+                  externalLinkedinName={linkedinName}
+                  onPostsChanged={loadTaskPosts}
+                />
               ),
             },
             {
@@ -664,65 +721,75 @@ export default function TaskDetailPage({ params }) {
         />
       }
       right={
-        <MiscInfoCard
-          title="Miscellaneous & Parent Lookup"
-          autoNumber={task.auto_number || "TSK-001"}
-          autoNumberLabel="Task Number"
-          createdAt={task.created_at}
-        >
-          <ParentLookupCard
-            label="Parent Campaign"
-            title={task.campaign_name ? `${task.campaign_no ? `${task.campaign_no} · ` : ""}${task.campaign_name}` : task.campaign_id ? "Open Campaign" : null}
-            href={parentCampaignHref}
-            emptyText="No parent campaign linked"
-          />
-          {task.milestone_id || task.milestone_name ? (
+        activeTab === "post" ? null : (
+          <MiscInfoCard
+            title="Record Information"
+            autoNumber={task.auto_number || "TSK-001"}
+            autoNumberLabel="Task Number"
+            createdAt={task.created_at}
+          >
             <ParentLookupCard
-              label="Parent Milestone"
-              title={task.milestone_name || "Open Milestone"}
-              href={parentMilestoneHref}
-              emptyText="None"
+              label="Parent Campaign"
+              title={task.campaign_name ? `${task.campaign_no ? `${task.campaign_no} · ` : ""}${task.campaign_name}` : task.campaign_id ? "Open Campaign" : null}
+              href={parentCampaignHref}
+              emptyText="No parent campaign linked"
             />
-          ) : null}
-
-          <div className="space-y-2.5 pt-2">
-            <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#706e6b]">Assignee</p>
-              <select
-                value={task.assignee_id || ""}
-                onChange={(e) => patch({ assignee_id: e.target.value || null, assignee_team: null })}
-                className="mt-1 w-full rounded-md border border-[#c9c9c9] bg-white px-2.5 py-1.5 text-xs text-[#181818]"
-              >
-                <option value="">Unassigned</option>
-                {users.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.avatar || ""} {u.name} — {u.role || "—"}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#706e6b]">Due Date</p>
-                <button
-                  type="button"
-                  onClick={suggestDueDate}
-                  className="rounded-full border border-[#747474] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#0176d3] hover:bg-[#f3f3f3]"
-                >
-                  AI Suggest
-                </button>
-              </div>
-              <input
-                type="date"
-                value={task.due_date || ""}
-                onChange={(e) => patch({ due_date: e.target.value || null })}
-                className="mt-1 w-full rounded-md border border-[#c9c9c9] bg-white px-2.5 py-1.5 text-xs text-[#181818]"
+            {task.milestone_id || task.milestone_name ? (
+              <ParentLookupCard
+                label="Parent Milestone"
+                title={task.milestone_name || "Open Milestone"}
+                href={parentMilestoneHref}
+                emptyText="None"
               />
-              {dueReason ? <p className="mt-1 text-[11px] italic text-[#706e6b]">{dueReason}</p> : null}
+            ) : null}
+
+            <div className="space-y-2.5 pt-2">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#706e6b]">Assignee</p>
+                <select
+                  value={task.assignee_id || ""}
+                  onChange={(e) => patch({ assignee_id: e.target.value || null, assignee_team: null })}
+                  className="mt-1 w-full rounded-md border border-[#c9c9c9] bg-white px-2.5 py-1.5 text-xs text-[#181818]"
+                >
+                  <option value="">Unassigned</option>
+                  {users.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.avatar || ""} {u.name} — {u.role || "—"}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#706e6b]">Due Date</p>
+                  <button
+                    type="button"
+                    onClick={suggestDueDate}
+                    className="rounded-full border border-[#747474] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#0176d3] hover:bg-[#f3f3f3]"
+                  >
+                    AI Suggest
+                  </button>
+                </div>
+                <input
+                  type="date"
+                  value={task.due_date || ""}
+                  onChange={(e) => patch({ due_date: e.target.value || null })}
+                  className="mt-1 w-full rounded-md border border-[#c9c9c9] bg-white px-2.5 py-1.5 text-xs text-[#181818]"
+                />
+                {/^\d{4}-\d{2}-\d{2}/.test(String(task.due_date || "")) ? (
+                  <Link
+                    href={`/post-schedule/${String(task.due_date).slice(0, 4)}/${String(task.due_date).slice(5, 7)}/${String(task.due_date).slice(0, 10)}`}
+                    className="mt-1 inline-block text-[11px] font-semibold text-[#0176d3] hover:underline"
+                  >
+                    View Day in Social Media Post →
+                  </Link>
+                ) : null}
+                {dueReason ? <p className="mt-1 text-[11px] italic text-[#706e6b]">{dueReason}</p> : null}
+              </div>
             </div>
-          </div>
-        </MiscInfoCard>
+          </MiscInfoCard>
+        )
       }
     />
   );

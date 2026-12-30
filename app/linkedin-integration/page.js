@@ -5,6 +5,7 @@ import Link from "next/link";
 import {
   AlertCircle,
   ArrowRight,
+  CalendarClock,
   CheckCircle2,
   ExternalLink,
   Link2Off,
@@ -53,6 +54,18 @@ export default function LinkedInIntegrationPage() {
     connectedAt: null,
   });
   const [banner, setBanner] = useState(null);
+  const [taskPosts, setTaskPosts] = useState([]);
+  const [publishingPostId, setPublishingPostId] = useState(null);
+
+  const loadTaskPosts = useCallback(async () => {
+    try {
+      const res = await fetch("/api/task-posts");
+      const data = await res.json();
+      if (res.ok && Array.isArray(data?.posts)) {
+        setTaskPosts(data.posts);
+      }
+    } catch {}
+  }, []);
 
   const loadStatus = useCallback(async () => {
     setLoading(true);
@@ -81,6 +94,10 @@ export default function LinkedInIntegrationPage() {
 
   useEffect(() => {
     loadStatus();
+    loadTaskPosts();
+
+    const onPublished = () => loadTaskPosts();
+    window.addEventListener("task-post-published", onPublished);
 
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
@@ -107,7 +124,9 @@ export default function LinkedInIntegrationPage() {
         window.history.replaceState({}, "", "/linkedin-integration");
       }
     }
-  }, [loadStatus]);
+
+    return () => window.removeEventListener("task-post-published", onPublished);
+  }, [loadStatus, loadTaskPosts]);
 
   const handleConnect = () => {
     if (!configured) {
@@ -330,6 +349,143 @@ export default function LinkedInIntegrationPage() {
           </div>
         </div>
       </div>
+
+      {/* Scheduled & Task LinkedIn Posts Queue */}
+      <section className="overflow-hidden rounded-lg border border-[#dddbda] bg-white shadow-2xs dark:border-slate-700 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#dddbda] bg-[#fafaf9] px-4 py-2.5 dark:border-slate-700 dark:bg-slate-800">
+          <div className="flex items-center gap-2">
+            <CalendarClock size={15} className="text-[#0176d3]" />
+            <h2 className="text-xs font-bold uppercase tracking-wider text-[#032d60] dark:text-white">
+              Task LinkedIn Drafts &amp; Scheduled Queue ({taskPosts.length})
+            </h2>
+          </div>
+          <Link
+            href="/my-tasks"
+            className="text-xs font-semibold text-[#0176d3] hover:underline"
+          >
+            Open Tasks to Draft Posts →
+          </Link>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="salesforce-table">
+            <thead>
+              <tr>
+                <th>Post &amp; Task</th>
+                <th>Status</th>
+                <th>Scheduled / Published Time</th>
+                <th className="text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {taskPosts.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="py-6 text-center text-xs text-[#706e6b]">
+                    No task LinkedIn posts yet. Open any Task record and switch to the <strong>Post &amp; Schedule</strong> tab to draft, finalize, and schedule posts.
+                  </td>
+                </tr>
+              ) : (
+                taskPosts.slice(0, 12).map((p) => (
+                  <tr key={p.id}>
+                    <td>
+                      <div className="flex items-start gap-2.5">
+                        {p.imageUrl ? (
+                          <a href={p.imageUrl} target="_blank" rel="noreferrer" className="shrink-0">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={p.imageUrl}
+                              alt={p.title || "Post visual"}
+                              className="h-11 w-14 rounded border border-[#dddbda] object-cover hover:border-[#0176d3]"
+                            />
+                          </a>
+                        ) : null}
+                        <div className="min-w-0">
+                          <Link
+                            href={`/tasks/${encodeURIComponent(p.taskId)}?tab=post&postId=${encodeURIComponent(p.id)}`}
+                            className="font-semibold text-[#0176d3] hover:underline"
+                          >
+                            {p.title || "Untitled LinkedIn Post"}
+                          </Link>
+                          {p.content ? (
+                            <p className="mt-0.5 line-clamp-2 max-w-md text-[11px] text-[#444444]">
+                              {p.content}
+                            </p>
+                          ) : null}
+                          <p className="text-[11px] text-[#706e6b]">
+                            Task: {p.taskAutoNumber ? `${p.taskAutoNumber} · ` : ""}
+                            {p.taskTitle || p.taskId}
+                          </p>
+                        </div>
+                      </div>
+                    </td>
+                    <td>
+                      <span
+                        className={`inline-block rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                          p.status === "Published"
+                            ? "border-emerald-200 bg-emerald-50 text-[#2e844a]"
+                            : p.status === "Scheduled"
+                            ? "border-purple-200 bg-purple-50 text-purple-700"
+                            : p.status === "Finalized"
+                            ? "border-blue-200 bg-[#eef4ff] text-[#0176d3]"
+                            : p.status === "Failed"
+                            ? "border-red-200 bg-red-50 text-[#ba0517]"
+                            : "border-[#dddbda] bg-[#fafaf9] text-[#444444]"
+                        }`}
+                      >
+                        {p.status}
+                      </span>
+                    </td>
+                    <td className="whitespace-nowrap text-xs text-[#444444]">
+                      {p.status === "Published" && p.publishedAt
+                        ? formatDateIST(p.publishedAt)
+                        : p.status === "Scheduled" && p.scheduledAt
+                        ? formatDateIST(p.scheduledAt)
+                        : "—"}
+                    </td>
+                    <td className="whitespace-nowrap text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        <Link
+                          href={`/tasks/${encodeURIComponent(p.taskId)}?tab=post&postId=${encodeURIComponent(p.id)}`}
+                          className="rounded border border-[#dddbda] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#0176d3] hover:bg-[#eef4ff]"
+                        >
+                          Open Post
+                        </Link>
+                        {(p.status === "Finalized" || p.status === "Scheduled" || p.status === "Failed") && connection.connected ? (
+                          <button
+                            type="button"
+                            disabled={publishingPostId === p.id}
+                            onClick={async () => {
+                              setPublishingPostId(p.id);
+                              setBanner(null);
+                              try {
+                                const res = await fetch(`/api/task-posts/${encodeURIComponent(p.id)}`, {
+                                  method: "PATCH",
+                                  headers: { "Content-Type": "application/json" },
+                                  body: JSON.stringify({ action: "publish_now" }),
+                                });
+                                const data = await res.json();
+                                if (!res.ok || data?.error) throw new Error(data?.error || "Failed to publish.");
+                                setBanner({ type: "success", text: "Published task post to LinkedIn." });
+                                await loadTaskPosts();
+                              } catch (err) {
+                                setBanner({ type: "error", text: err instanceof Error ? err.message : "Failed to publish." });
+                              } finally {
+                                setPublishingPostId(null);
+                              }
+                            }}
+                            className="cursor-pointer rounded border border-[#0A66C2] bg-[#0A66C2] px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-[#004182] disabled:opacity-50"
+                          >
+                            {publishingPostId === p.id ? "Publishing..." : "Publish Now"}
+                          </button>
+                        ) : null}
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
     </main>
   );
 }

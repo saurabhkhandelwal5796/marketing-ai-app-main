@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BarChart3,
   BookOpen,
+  CalendarCheck,
   CalendarDays,
   ChevronDown,
   ClipboardList,
@@ -31,6 +32,7 @@ const navItems = [
   { href: "/milestones", label: "Milestones", icon: Flag, primary: true },
   { href: "/my-tasks", label: "Task", icon: ClipboardList, primary: true },
   { href: "/create-post", label: "Create & Post", icon: Sparkles, primary: true },
+  { href: "/post-schedule", label: "Social Media Post", icon: CalendarCheck, primary: true },
   { href: "/target-audience", label: "Target Audience", icon: Users, primary: true },
   { href: "/email-templates", label: "Email Templates", icon: Mail, primary: true },
   { href: "/calendar", label: "Calendar", icon: CalendarDays, primary: true },

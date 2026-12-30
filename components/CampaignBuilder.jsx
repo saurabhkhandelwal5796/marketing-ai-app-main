@@ -996,7 +996,7 @@ export default function CampaignBuilder({ campaignId }) {
         {/* Right: Miscellaneous + Parent Record Lookup */}
         <aside className="space-y-3 lg:col-span-3">
           <MiscInfoCard
-            title="Miscellaneous & Record Info"
+            title="Record Information"
             autoNumber={campaignRecord?.auto_number || campaignRecord?.campaign_no || "C-01"}
             autoNumberLabel="Campaign Number"
             createdAt={campaignRecord?.created_at}

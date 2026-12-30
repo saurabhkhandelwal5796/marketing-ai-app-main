@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Sparkles, ArrowRight, BarChart3, CheckCircle2, Clock } from "lucide-react";
 import CalendarHeader from "../../components/calendar/CalendarHeader";
 import CalendarGrid from "../../components/calendar/CalendarGrid";
@@ -22,9 +23,11 @@ function formatDateLabel(date) {
 }
 
 export default function CalendarPage() {
+  const router = useRouter();
   const [activeDate, setActiveDate] = useState(new Date());
   const [view, setView] = useState(CALENDAR_VIEWS.MONTH);
   const [meetings, setMeetings] = useState([]);
+  const [scheduledPosts, setScheduledPosts] = useState([]);
   const [users, setUsers] = useState([]);
   const [sessionUser, setSessionUser] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -91,20 +94,23 @@ export default function CalendarPage() {
         from: range.from.toISOString(),
         to: range.to.toISOString(),
       });
-      const [meetingsRes, usersRes, sessionUserResult] = await Promise.all([
+      const [meetingsRes, usersRes, sessionUserResult, postsRes] = await Promise.all([
         fetch(`/api/meetings?${params.toString()}`),
         fetch("/api/meetings/users"),
         getClientSession(),
+        fetch("/api/task-posts?status=Scheduled").catch(() => null),
       ]);
 
       const meetingsData = await meetingsRes.json();
       const usersData = await usersRes.json();
+      const postsData = postsRes && postsRes.ok ? await postsRes.json().catch(() => ({})) : {};
 
       if (!meetingsRes.ok || meetingsData?.error) throw new Error(meetingsData?.error || "Failed to fetch meetings.");
       if (!usersRes.ok || usersData?.error) throw new Error(usersData?.error || "Failed to load users.");
       if (!sessionUserResult) throw new Error("Failed to load session.");
 
       setMeetings(Array.isArray(meetingsData.meetings) ? meetingsData.meetings : []);
+      setScheduledPosts(Array.isArray(postsData?.posts) ? postsData.posts : []);
       setUsers(Array.isArray(usersData.users) ? usersData.users : []);
       setSessionUser(sessionUserResult);
     } catch (e) {
@@ -116,6 +122,13 @@ export default function CalendarPage() {
 
   useEffect(() => {
     loadMeetings(activeDate, view);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeDate, view]);
+
+  useEffect(() => {
+    const onPublished = () => loadMeetings(activeDate, view);
+    window.addEventListener("task-post-published", onPublished);
+    return () => window.removeEventListener("task-post-published", onPublished);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeDate, view]);
 
@@ -168,13 +181,31 @@ export default function CalendarPage() {
     setFormOpen(true);
   };
 
+  const calendarEvents = useMemo(() => {
+    const mappedPosts = (scheduledPosts || [])
+      .filter((p) => p?.scheduledAt)
+      .map((p) => {
+        const startMs = Date.parse(p.scheduledAt);
+        return {
+          id: `taskpost-${p.id}`,
+          title: `LinkedIn: ${p.title || p.taskTitle || "Scheduled Post"}`,
+          start_time: new Date(startMs).toISOString(),
+          end_time: new Date(startMs + 30 * 60 * 1000).toISOString(),
+          meeting_type: "Scheduled LinkedIn Post",
+          isTaskPost: true,
+          taskPost: p,
+        };
+      });
+    return [...meetings, ...mappedPosts];
+  }, [meetings, scheduledPosts]);
+
   const upcomingMeetings = useMemo(() => {
     const now = Date.now();
-    return [...meetings]
+    return [...calendarEvents]
       .filter((m) => m?.start_time && Date.parse(m.start_time) >= now - 60 * 60 * 1000)
       .sort((a, b) => Date.parse(a.start_time) - Date.parse(b.start_time))
       .slice(0, 4);
-  }, [meetings]);
+  }, [calendarEvents]);
 
   const canManageMeeting = (meeting) => !!(sessionUser?.is_admin || meeting?.created_by === sessionUser?.id);
 
@@ -262,7 +293,7 @@ export default function CalendarPage() {
         onNext={() => setActiveDate((prev) => shiftDateByView(prev, view, 1))}
         onToday={() => setActiveDate(new Date())}
         onCreateMeeting={() => openCreateModal()}
-        totalEvents={meetings.length}
+        totalEvents={calendarEvents.length}
       />
 
       {toast ? (
@@ -288,8 +319,16 @@ export default function CalendarPage() {
             <CalendarGrid
               view={view}
               activeDate={activeDate}
-              meetings={meetings}
+              meetings={calendarEvents}
               onMeetingClick={(meeting) => {
+                if (meeting?.isTaskPost && meeting?.taskPost?.taskId) {
+                  router.push(
+                    `/tasks/${encodeURIComponent(meeting.taskPost.taskId)}?tab=post${
+                      meeting.taskPost.id ? `&postId=${encodeURIComponent(meeting.taskPost.id)}` : ""
+                    }`
+                  );
+                  return;
+                }
                 setSelectedMeeting(meeting);
                 setDetailsOpen(true);
               }}
@@ -376,6 +415,14 @@ export default function CalendarPage() {
                       key={item.id}
                       type="button"
                       onClick={() => {
+                        if (item?.isTaskPost && item?.taskPost?.taskId) {
+                          router.push(
+                            `/tasks/${encodeURIComponent(item.taskPost.taskId)}?tab=post${
+                              item.taskPost.id ? `&postId=${encodeURIComponent(item.taskPost.id)}` : ""
+                            }`
+                          );
+                          return;
+                        }
                         setSelectedMeeting(item);
                         setDetailsOpen(true);
                       }}

@@ -2,6 +2,11 @@ import { NextResponse } from "next/server";
 import { getSessionFromCookies } from "../../../../lib/authSession";
 import { getSupabaseServerClient } from "../../../../lib/supabaseServer";
 import { checkAndRefreshGoogleToken } from "../../../../lib/googleIntegration";
+import {
+  getLinkedInCredentials,
+  getLinkedInUrn,
+  publishLinkedInPost,
+} from "../../../../lib/linkedinPublish";
 
 async function buildRawEmailWithAttachments({ to, cc, bcc, subject, body, attachments, supabase }) {
   const boundary = "AntigravityBoundary__" + Date.now().toString(16);
@@ -56,7 +61,6 @@ async function buildRawEmailWithAttachments({ to, cc, bcc, subject, body, attach
   return Buffer.from(emailStr).toString("base64url");
 }
 
-
 async function refreshGoogleAccessToken(refreshToken) {
   const clientId = process.env.GOOGLE_CLIENT_ID;
   const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
@@ -67,73 +71,14 @@ async function refreshGoogleAccessToken(refreshToken) {
       client_id: clientId,
       client_secret: clientSecret,
       refresh_token: refreshToken,
-      grant_type: "refresh_token"
-    })
+      grant_type: "refresh_token",
+    }),
   });
   const data = await res.json();
   if (!res.ok || !data?.access_token) {
     throw new Error(data?.error_description || "Failed to refresh Google access token");
   }
   return data.access_token;
-}
-
-
-async function getLinkedInUrn(accessToken) {
-  // Try userInfo sub first
-  try {
-    const userInfoRes = await fetch("https://api.linkedin.com/v2/userinfo", {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
-    const data = await userInfoRes.json();
-    if (userInfoRes.ok && data?.sub) {
-      return `urn:li:person:${data.sub}`;
-    }
-  } catch (e) {
-    console.warn("LinkedIn userInfo call failed, trying /v2/me", e);
-  }
-
-  // Fallback to /v2/me
-  const resMe = await fetch("https://api.linkedin.com/v2/me", {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  const dataMe = await resMe.json();
-  if (!resMe.ok || !dataMe?.id) {
-    throw new Error(dataMe?.error_message || "Failed to fetch LinkedIn profile ID.");
-  }
-  return `urn:li:person:${dataMe.id}`;
-}
-
-async function publishToLinkedIn({ accessToken, authorUrn, text }) {
-  const payload = {
-    author: authorUrn,
-    lifecycleState: "PUBLISHED",
-    specificContent: {
-      "com.linkedin.ugc.ShareContent": {
-        shareCommentary: {
-          text,
-        },
-        shareMediaCategory: "NONE",
-      },
-    },
-    visibility: {
-      "com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC",
-    },
-  };
-
-  const res = await fetch("https://api.linkedin.com/v2/ugcPosts", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "Content-Type": "application/json",
-      "X-Restli-Protocol-Version": "2.0.0",
-    },
-    body: JSON.stringify(payload),
-  });
-  
-  if (!res.ok) {
-    const textBody = await res.text();
-    throw new Error(`LinkedIn post failed (${res.status}): ${textBody || "unknown error"}`);
-  }
 }
 
 export async function POST(req) {
@@ -256,28 +201,7 @@ export async function POST(req) {
     }
 
     if (mode === "post_linkedin") {
-      // Find connected LinkedIn account
-      const { data: conn } = await supabase
-        .from("connected_accounts")
-        .select("access_token")
-        .eq("user_id", session.id)
-        .eq("provider", "linkedin")
-        .eq("connected", true)
-        .maybeSingle();
-
-      let accessToken = conn?.access_token;
-      let authorUrn = null;
-
-      // Compatibility fallback to legacy users table
-      if (!accessToken) {
-        const { data: userData } = await supabase
-          .from("users")
-          .select("linkedin_access_token,linkedin_member_urn")
-          .eq("id", session.id)
-          .maybeSingle();
-        accessToken = userData?.linkedin_access_token;
-        authorUrn = userData?.linkedin_member_urn;
-      }
+      let { accessToken, authorUrn } = await getLinkedInCredentials(supabase, session.id);
 
       if (!accessToken) {
         return NextResponse.json(
@@ -292,17 +216,38 @@ export async function POST(req) {
 
       const postText = String(body?.contentByType?.linkedin_post?.content || "").trim();
       if (!postText) return NextResponse.json({ error: "LinkedIn content is empty." }, { status: 400 });
+      const postTitle = String(body?.contentByType?.linkedin_post?.subject || "LinkedIn Post").trim();
+      const postImageUrl = String(body?.contentByType?.linkedin_post?.imageUrl || "").trim();
 
-      // Fetch URN dynamically if missing
       if (!authorUrn) {
         authorUrn = await getLinkedInUrn(accessToken);
       }
 
-      await publishToLinkedIn({
+      await publishLinkedInPost({
         accessToken,
         authorUrn,
         text: postText,
+        imageUrl: postImageUrl,
+        title: postTitle,
       });
+
+      try {
+        const nowIso = new Date().toISOString();
+        await supabase.from("create_post_history").insert({
+          user_id: session.id,
+          type: "linkedin_post",
+          platform: "LinkedIn",
+          subject: postTitle,
+          content: postText,
+          status: "Published",
+          company: postImageUrl ? JSON.stringify({ imageUrl: postImageUrl }) : null,
+          sent_via: "Create & Post",
+          created_at: nowIso,
+          updated_at: nowIso,
+        });
+      } catch (histErr) {
+        console.warn("Standalone LinkedIn publish history log warning:", histErr?.message || histErr);
+      }
 
       return NextResponse.json({
         ok: true,
@@ -346,6 +291,23 @@ export async function POST(req) {
       const resData = await res.json();
       if (!res.ok) {
         throw new Error(resData?.error?.message || "Facebook API call failed.");
+      }
+
+      try {
+        const nowIso = new Date().toISOString();
+        await supabase.from("create_post_history").insert({
+          user_id: session.id,
+          type: "facebook_post",
+          platform: "Facebook",
+          subject: "Facebook Post",
+          content: postText,
+          status: "Published",
+          sent_via: "Create & Post",
+          created_at: nowIso,
+          updated_at: nowIso,
+        });
+      } catch (histErr) {
+        console.warn("Standalone Facebook publish history log warning:", histErr?.message || histErr);
       }
 
       return NextResponse.json({
@@ -421,6 +383,24 @@ export async function POST(req) {
       const publishData = await publishRes.json();
       if (!publishRes.ok) {
         throw new Error(publishData?.error?.message || "Failed to publish Instagram media container.");
+      }
+
+      try {
+        const nowIso = new Date().toISOString();
+        await supabase.from("create_post_history").insert({
+          user_id: session.id,
+          type: "instagram_post",
+          platform: "Instagram",
+          subject: "Instagram Post",
+          content: postText,
+          status: "Published",
+          company: imageUrl ? JSON.stringify({ imageUrl }) : null,
+          sent_via: "Create & Post",
+          created_at: nowIso,
+          updated_at: nowIso,
+        });
+      } catch (histErr) {
+        console.warn("Standalone Instagram publish history log warning:", histErr?.message || histErr);
       }
 
       return NextResponse.json({

@@ -769,7 +769,7 @@ const handleGetGuidance = async () => {
         <>
           {/* Right: Miscellaneous + Parent Record Lookup */}
           <MiscInfoCard
-            title="Miscellaneous & Parent Lookup"
+            title="Record Information"
             autoNumber={milestone?.auto_number || "MS-001"}
             autoNumberLabel="Milestone Number"
             createdAt={milestone?.created_at}

@@ -18,6 +18,7 @@ export default function AppShell({ children }) {
   const [sidebarMode, setSidebarMode] = useState("expanded"); // expanded | collapsed
   const [sessionUser, setSessionUser] = useState(null);
   const [loadingSession, setLoadingSession] = useState(true);
+  const [scheduledToast, setScheduledToast] = useState("");
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [profileSubmitting, setProfileSubmitting] = useState(false);
   const [profileError, setProfileError] = useState("");
@@ -118,6 +119,38 @@ export default function AppShell({ children }) {
     window.location.href = "/auth";
   };
   useAutoLogout(logout, 20);
+
+  // Global scheduled LinkedIn post ticker (runs silently for signed-in sessions)
+  useEffect(() => {
+    if (isPublicRoute || !sessionUser?.id) return undefined;
+    let cancelled = false;
+    let toastTimer = null;
+
+    const processDue = async () => {
+      try {
+        const res = await fetch("/api/task-posts/process-due", { method: "POST" });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        if (cancelled || !data) return;
+        if (data.publishedCount > 0) {
+          setScheduledToast(
+            `Published ${data.publishedCount} scheduled LinkedIn ${data.publishedCount === 1 ? "post" : "posts"}!`
+          );
+          if (toastTimer) clearTimeout(toastTimer);
+          toastTimer = setTimeout(() => setScheduledToast(""), 5000);
+          window.dispatchEvent(new CustomEvent("task-post-published", { detail: data }));
+        }
+      } catch {}
+    };
+
+    processDue();
+    const interval = window.setInterval(processDue, 30_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      if (toastTimer) clearTimeout(toastTimer);
+    };
+  }, [isPublicRoute, sessionUser?.id]);
 
 
   const navigateToUserProfileEditor = () => {
@@ -380,6 +413,11 @@ export default function AppShell({ children }) {
               </div>
             </form>
           </div>
+        </div>
+      ) : null}
+      {scheduledToast ? (
+        <div className="fixed bottom-4 right-4 z-50 rounded-full border border-emerald-300 bg-[#032d60] px-4 py-2 text-xs font-semibold text-white shadow-lg">
+          {scheduledToast}
         </div>
       ) : null}
     </div>

@@ -447,7 +447,7 @@ export default function EmailTemplateDetailPage() {
       right={
         !loading && template ? (
           <MiscInfoCard
-            title="Miscellaneous & Parent Lookup"
+            title="Record Information"
             autoNumber={template.auto_number || "ET-001"}
             autoNumberLabel="Template Number"
             createdAt={template.created_at}

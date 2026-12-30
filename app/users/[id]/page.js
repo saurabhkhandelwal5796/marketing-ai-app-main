@@ -387,7 +387,7 @@ export default function UserDetailPage() {
       right={
         !loading && user ? (
           <MiscInfoCard
-            title="Miscellaneous & Parent Lookup"
+            title="Record Information"
             autoNumber={user.auto_number || "USR-001"}
             autoNumberLabel="User Number"
             createdAt={user.created_at}

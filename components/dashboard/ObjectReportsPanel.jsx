@@ -18,8 +18,11 @@ import {
 import {
   ArrowRight,
   BarChart3,
+  CalendarCheck,
   CheckCircle2,
   ClipboardList,
+  Clock3,
+  FileText,
   Flag,
   LayoutDashboard,
   Mail,
@@ -98,6 +101,7 @@ export function DashboardObjectNav({ activeTab, onChange, isAdmin }) {
       { id: "campaigns", label: "Campaign", icon: Megaphone },
       { id: "milestones", label: "Milestones", icon: Flag },
       { id: "tasks", label: "Task", icon: ClipboardList },
+      { id: "social-media-post", label: "Social Media Post", icon: CalendarCheck },
       { id: "target-audience", label: "Target Audience", icon: Users },
       { id: "email-templates", label: "Email Templates", icon: Mail },
       ...(isAdmin ? [{ id: "users", label: "Users", icon: UsersRound }] : []),
@@ -159,6 +163,11 @@ export default function ObjectReportsPanel({
   const [auditSummary, setAuditSummary] = useState(null);
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditLoaded, setAuditLoaded] = useState(false);
+  const [socialYears, setSocialYears] = useState([]);
+  const [socialMonths, setSocialMonths] = useState([]);
+  const [socialTodayIST, setSocialTodayIST] = useState("");
+  const [socialLoading, setSocialLoading] = useState(false);
+  const [socialLoaded, setSocialLoaded] = useState(false);
 
   useEffect(() => {
     setMounted(true);
@@ -180,6 +189,7 @@ export default function ObjectReportsPanel({
       setTemplatesLoaded(false);
       setUsersLoaded(false);
       setAuditLoaded(false);
+      setSocialLoaded(false);
     }
   }, [refreshNonce]);
 
@@ -246,6 +256,38 @@ export default function ObjectReportsPanel({
       cancelled = true;
     };
   }, [activeTab, auditLoaded]);
+
+  useEffect(() => {
+    if (activeTab !== "social-media-post" || socialLoaded) return;
+    let cancelled = false;
+    setSocialLoading(true);
+    const fallbackYear = new Date().getFullYear();
+    fetch("/api/post-schedule", { cache: "no-store" })
+      .then((r) => r.json())
+      .then(async (yData) => {
+        if (cancelled) return;
+        const yearsList = Array.isArray(yData?.years) ? yData.years : [];
+        setSocialYears(yearsList);
+        const today = String(yData?.todayIST || "");
+        setSocialTodayIST(today);
+        const targetYear = Number(today.slice(0, 4)) || yearsList[0]?.year || fallbackYear;
+        const mRes = await fetch(`/api/post-schedule?year=${encodeURIComponent(targetYear)}`, { cache: "no-store" });
+        const mData = await mRes.json().catch(() => ({}));
+        if (!cancelled && Array.isArray(mData?.months)) {
+          setSocialMonths(mData.months);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) {
+          setSocialLoading(false);
+          setSocialLoaded(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, socialLoaded]);
 
   const campaignStats = useMemo(() => {
     let open = 0;
@@ -953,6 +995,217 @@ export default function ObjectReportsPanel({
               ))}
             </div>
           )}
+        </div>
+      </div>
+    );
+  }
+
+  if (activeTab === "social-media-post") {
+    const totals = socialYears.reduce(
+      (acc, y) => ({
+        published: acc.published + (y.publishedCount || 0),
+        scheduled: acc.scheduled + (y.scheduledCount || 0),
+        drafts: acc.drafts + (y.draftCount || 0),
+        tasks: acc.tasks + (y.tasksCount || 0),
+        covered: acc.covered + (y.coveredDays || 0),
+      }),
+      { published: 0, scheduled: 0, drafts: 0, tasks: 0, covered: 0 }
+    );
+    const activeYear = Number(socialTodayIST.slice(0, 4)) || socialYears[0]?.year || new Date().getFullYear();
+
+    const monthlyChartData = socialMonths.map((m) => ({
+      name: m.shortName || m.name?.slice(0, 3) || m.monthPadded,
+      Published: m.publishedCount || 0,
+      Scheduled: m.scheduledCount || 0,
+      Tasks: m.tasksCount || 0,
+      MissingPast: m.missingPastDays || 0,
+    }));
+
+    const pipelinePieData = [
+      { name: "Published Posts", value: totals.published, color: "#2e844a" },
+      { name: "Scheduled Posts", value: totals.scheduled, color: "#6b4fbb" },
+      { name: "Draft Posts", value: totals.drafts, color: "#0176d3" },
+    ].filter((item) => item.value > 0);
+
+    return (
+      <div className="space-y-3">
+        <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+          <StatCard
+            title="Published Posts"
+            value={totals.published}
+            tone="green"
+            icon={CheckCircle2}
+            loading={socialLoading}
+            subText="Live on LinkedIn"
+          />
+          <StatCard
+            title="Scheduled Posts"
+            value={totals.scheduled}
+            tone="blue"
+            icon={Clock3}
+            loading={socialLoading}
+            subText={`${totals.drafts} drafts`}
+          />
+          <StatCard
+            title="Linked Content Tasks"
+            value={totals.tasks}
+            icon={ClipboardList}
+            loading={socialLoading}
+            subText="Tasks & milestone tasks"
+          />
+          <StatCard
+            title="Total Days Covered"
+            value={totals.covered}
+            tone="green"
+            icon={CalendarCheck}
+            loading={socialLoading}
+            subText={`${socialYears.length} tracked years`}
+          />
+        </div>
+
+        <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-12">
+          <div className="lg:col-span-7">
+            <ChartCard
+              title={`${activeYear} Monthly Social Media Posts & Tasks`}
+              subtitle="Published vs Scheduled vs Tasks"
+              hasData={mounted && monthlyChartData.length > 0}
+              emptyText="No monthly social media post activity recorded yet."
+            >
+              <ResponsiveContainer width="100%" height={210} minWidth={0}>
+                <BarChart data={monthlyChartData} margin={{ top: 10, right: 12, left: -16, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
+                  <XAxis dataKey="name" tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
+                  <Tooltip
+                    contentStyle={{
+                      borderRadius: "8px",
+                      border: "none",
+                      boxShadow: "0 4px 12px rgba(0,0,0,0.1)",
+                      fontSize: "12px",
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: "11px" }} />
+                  <Bar dataKey="Published" fill="#2e844a" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="Scheduled" fill="#6b4fbb" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="Tasks" fill="#0176d3" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </ChartCard>
+          </div>
+
+          <div className="lg:col-span-5">
+            <ChartCard
+              title="Post Status Breakdown"
+              subtitle={`${totals.published + totals.scheduled + totals.drafts} total posts`}
+              hasData={mounted && pipelinePieData.length > 0}
+              emptyText="No published, scheduled, or draft posts yet."
+            >
+              <ResponsiveContainer width="100%" height={210} minWidth={0}>
+                <PieChart>
+                  <Pie
+                    data={pipelinePieData}
+                    dataKey="value"
+                    nameKey="name"
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={45}
+                    outerRadius={72}
+                    paddingAngle={3}
+                  >
+                    {pipelinePieData.map((entry) => (
+                      <Cell key={entry.name} fill={entry.color} />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    contentStyle={{
+                      borderRadius: "8px",
+                      border: "none",
+                      boxShadow: "0 4px 12px rgba(0,0,0,0.1)",
+                      fontSize: "12px",
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: "11px" }} />
+                </PieChart>
+              </ResponsiveContainer>
+            </ChartCard>
+          </div>
+        </div>
+
+        <div className="overflow-hidden rounded-lg border border-[#dddbda] bg-white shadow-2xs">
+          <div className="flex items-center justify-between border-b border-[#dddbda] bg-[#fafaf9] px-3 py-2">
+            <div className="flex items-center gap-1.5">
+              <FileText size={13} className="text-[#0176d3]" />
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[#032d60]">
+                {activeYear} Monthly Coverage & Gap Report
+              </h3>
+            </div>
+            <Link
+              href="/post-schedule"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[#0176d3] hover:underline"
+            >
+              Open Social Media Post <ArrowRight size={12} />
+            </Link>
+          </div>
+          <div className="max-h-[260px] overflow-auto">
+            <table className="salesforce-table">
+              <thead>
+                <tr>
+                  <th>Month No.</th>
+                  <th>Month</th>
+                  <th>Published</th>
+                  <th>Scheduled</th>
+                  <th>Tasks</th>
+                  <th>No Post (Past)</th>
+                  <th>Unscheduled (Future)</th>
+                  <th>Covered Days</th>
+                </tr>
+              </thead>
+              <tbody>
+                {socialLoading ? (
+                  <tr>
+                    <td colSpan={8} className="py-6 text-center text-xs text-[#706e6b]">
+                      Loading social media post report...
+                    </td>
+                  </tr>
+                ) : socialMonths.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-6 text-center text-xs text-[#706e6b]">
+                      No monthly coverage data found.
+                    </td>
+                  </tr>
+                ) : (
+                  socialMonths.map((m) => (
+                    <tr key={m.autoNumber}>
+                      <td>
+                        <Link
+                          href={`/post-schedule/${m.year}/${m.monthPadded}`}
+                          className="rounded bg-[#eef4ff] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#0176d3] hover:underline"
+                        >
+                          {m.autoNumber}
+                        </Link>
+                      </td>
+                      <td>
+                        <Link
+                          href={`/post-schedule/${m.year}/${m.monthPadded}`}
+                          className="font-semibold text-[#0176d3] hover:underline"
+                        >
+                          {m.name}
+                        </Link>
+                      </td>
+                      <td className="font-semibold text-[#2e844a]">{m.publishedCount}</td>
+                      <td className="font-semibold text-[#5c2d91]">{m.scheduledCount}</td>
+                      <td className="font-semibold text-[#032d60]">{m.tasksCount}</td>
+                      <td className="text-[#9a5514]">{m.missingPastDays}d</td>
+                      <td className="text-[#0176d3]">{m.unscheduledFutureDays}d</td>
+                      <td>
+                        {m.coveredDays}/{m.totalDays}d ({m.coveragePct}%)
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
     );

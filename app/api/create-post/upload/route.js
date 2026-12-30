@@ -17,7 +17,7 @@ export async function POST(req) {
     }
 
     // Validate extension
-    const allowedExtensions = [".pdf", ".docx", ".xlsx", ".jpg", ".jpeg", ".png", ".csv"];
+    const allowedExtensions = [".pdf", ".docx", ".xlsx", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".csv"];
     const dotIndex = file.name.lastIndexOf(".");
     const ext = dotIndex !== -1 ? file.name.slice(dotIndex).toLowerCase() : "";
     if (!allowedExtensions.includes(ext)) {

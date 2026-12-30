@@ -37,12 +37,13 @@ export function ViewModeToggle({ view, onChange }) {
 }
 
 export function ObjectDetailLayout({ header, left, right }) {
+  const hasRight = Boolean(right);
   return (
     <main className="min-h-full space-y-2.5 bg-[#f3f3f3] p-2.5 sm:p-3">
       {header}
       <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-12">
-        <section className="min-w-0 space-y-2.5 lg:col-span-9">{left}</section>
-        <aside className="min-w-0 space-y-2.5 lg:col-span-3">{right}</aside>
+        <section className={`min-w-0 space-y-2.5 ${hasRight ? "lg:col-span-9" : "lg:col-span-12"}`}>{left}</section>
+        {hasRight ? <aside className="min-w-0 space-y-2.5 lg:col-span-3">{right}</aside> : null}
       </div>
     </main>
   );
@@ -75,7 +76,7 @@ export function ParentLookupCard({ label = "Parent Record", title, sublabel, hre
 }
 
 export function MiscInfoCard({
-  title = "Miscellaneous & System Info",
+  title = "Record Information",
   autoNumber,
   autoNumberLabel = "Auto Number",
   createdAt,
