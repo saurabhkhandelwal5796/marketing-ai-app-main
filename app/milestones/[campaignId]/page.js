@@ -1,31 +1,20 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useAuditUserAndPage } from "../../../lib/useAuditPageVisit";
 // import { ArrowLeft, ChevronDown, ChevronRight, Pencil, Trash2 } from "lucide-react";
-import { ArrowLeft, ChevronDown, ChevronRight, Pencil, Plus, Trash2, X } from "lucide-react";
+import { ArrowLeft, ChevronDown, ChevronRight, ExternalLink, FileText, Flag, ListChecks, Pencil, Plus, Trash2 } from "lucide-react";
 import Avatar from "../../../components/Avatar";
+import { LightningRecordTabs } from "../../../components/salesforce/ObjectPrimitives";
+import { CreateMilestoneModal, CreateTaskModal } from "../../../components/salesforce/CreateMilestoneTaskModals";
 
 function formatDateLabel(value) {
   if (!value) return "-";
   const date = new Date(`${value}T00:00:00`);
   if (Number.isNaN(date.getTime())) return value;
   return date.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
-}
-
-function trackerNodeStyles(status) {
-  if (status === "Completed") return "border-emerald-200 bg-emerald-500 text-white";
-  if (status === "In Progress") return "border-blue-200 bg-blue-500 text-white";
-  if (status === "Overdue") return "border-red-200 bg-red-500 text-white";
-  return "border-slate-300 bg-white text-slate-500";
-}
-
-function trackerLineStyles(status) {
-  if (status === "Completed") return "bg-emerald-400";
-  if (status === "In Progress") return "bg-blue-400";
-  if (status === "Overdue") return "bg-red-400";
-  return "bg-slate-300";
 }
 
 function statusBadgeStyles(status) {
@@ -68,12 +57,7 @@ export default function CampaignMilestonesPage() {
   const [openActionMenuId, setOpenActionMenuId] = useState(null);
   const [deletingMilestoneId, setDeletingMilestoneId] = useState(null);
   const [showCreateForm, setShowCreateForm] = useState(false);
-  const [createForm, setCreateForm] = useState({ title: "", description: "", start_date: "", end_date: "", assignee_id: "", status: "Not Started" });
-  const [createTasks, setCreateTasks] = useState([]);
-  const [newTaskTitle, setNewTaskTitle] = useState("");
-  const [taskModalOpen, setTaskModalOpen] = useState(false);
-  const [taskForm, setTaskForm] = useState({ title: "", task_type: "Generic Task", priority: "Medium", assignee_id: "" });
-  const [savingCreate, setSavingCreate] = useState(false);
+  const [createTaskForMilestoneId, setCreateTaskForMilestoneId] = useState("");
 
   const actionMenuRef = useRef(null);
 
@@ -110,18 +94,15 @@ export default function CampaignMilestonesPage() {
           allMilestones = allMilestones.filter(m => m.campaign_id === campaignId);
         }
         
-        // Sort by start date or created at
+        // Sort newest created first by default (matches Salesforce default Created Date desc)
         allMilestones.sort((a, b) => {
-          if (a.start_date && b.start_date) return new Date(a.start_date) - new Date(b.start_date);
-          return new Date(a.created_at) - new Date(b.created_at);
+          const aTime = a?.created_at ? new Date(a.created_at).getTime() : 0;
+          const bTime = b?.created_at ? new Date(b.created_at).getTime() : 0;
+          return (Number.isFinite(bTime) ? bTime : 0) - (Number.isFinite(aTime) ? aTime : 0);
         });
         
         setMilestones(allMilestones);
-        
-        // Auto-expand the first milestone if any
-        if (allMilestones.length > 0) {
-          setExpandedMilestones(new Set([allMilestones[0].id]));
-        }
+        setExpandedMilestones(new Set());
       } catch (err) {
         setError(err?.message || "Failed to load campaign milestones.");
       } finally {
@@ -347,273 +328,103 @@ export default function CampaignMilestonesPage() {
     }
   };
 
-    const handleCreateMilestone = async () => {
-    if (!createForm.title.trim()) return;
-    setSavingCreate(true);
-    setError("");
+  const reloadMilestones = useCallback(async () => {
     try {
-      const res = await fetch("/api/milestones", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...createForm, campaign_id: campaignId === "general" ? null : campaignId }),
-      });
+      const res = await fetch("/api/milestones");
       const data = await res.json();
-      if (!res.ok || data?.error) throw new Error(data?.error || "Failed to create milestone.");
-
-      const newMilestoneId = data.milestone.id;
-      for (const task of createTasks) {
-        await fetch(`/api/milestones/${newMilestoneId}/tasks`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          // body: JSON.stringify({ title: task.title, task_type: "Generic Task", status: "Not Started" }),
-          body: JSON.stringify({ title: task.title, task_type: task.task_type || "Generic Task", assignee_id: task.assignee_id || null, priority: task.priority || "Medium", due_date: task.due_date || null, status: "Not Started" }),
-
-        });
-      }
-
-      setMilestones(prev => [...prev, { ...data.milestone, tasks: [], task_count: createTasks.length, tasks_done: 0 }]);
-      setCreateForm({ title: "", description: "", start_date: "", end_date: "", assignee_id: "", status: "Not Started" });
-      setCreateTasks([]);
-      setNewTaskTitle("");
-      setShowCreateForm(false);
-    } catch (err) {
-      setError(err?.message || "Failed to create milestone.");
-    } finally {
-      setSavingCreate(false);
+      if (!res.ok || data?.error) return;
+      let list = Array.isArray(data?.milestones) ? data.milestones : [];
+      if (campaignId === "general") list = list.filter((m) => !m.campaign_id);
+      else list = list.filter((m) => m.campaign_id === campaignId);
+      list.sort((a, b) => {
+        const aTime = a?.created_at ? new Date(a.created_at).getTime() : 0;
+        const bTime = b?.created_at ? new Date(b.created_at).getTime() : 0;
+        return (Number.isFinite(bTime) ? bTime : 0) - (Number.isFinite(aTime) ? aTime : 0);
+      });
+      setMilestones(list);
+    } catch {
+      // ignore reload errors
     }
-  };
-
-
-
+  }, [campaignId]);
 
   const campaignName = milestones[0]?.campaign_name && milestones[0]?.campaign_name !== "-" ? milestones[0]?.campaign_name : "General Campaign";
+  const campaignNo = milestones[0]?.campaign_no || "";
+  const totalTasksCount = milestones.reduce((acc, m) => acc + (m.task_count || (Array.isArray(m.tasks) ? m.tasks.length : 0)), 0);
+  const totalTasksDone = milestones.reduce((acc, m) => acc + (m.tasks_done || 0), 0);
   const overallProgress = milestones.length > 0 ? Math.round(milestones.reduce((acc, m) => acc + (m.progress || 0), 0) / milestones.length) : 0;
 
   return (
-    <main className="min-h-screen bg-slate-50 p-6">
-      <div className="mx-auto max-w-5xl space-y-6">
-        <button
-          onClick={() => router.push('/milestones')}
-          className="inline-flex items-center gap-2 text-sm font-medium text-slate-500 transition hover:text-slate-900"
-        >
-          <ArrowLeft size={16} />
-          Back to Milestones
-        </button>
-
-        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <div className="flex flex-wrap items-end justify-between gap-4">
-            <div>
-              <h1 className="text-2xl font-semibold text-slate-900">{campaignName}</h1>
-              <p className="mt-2 text-sm text-slate-500">Track all milestones and tasks for this campaign.</p>
-            </div>
-            {/* <div className="w-full max-w-xs">
-              <div className="flex items-center justify-between text-sm font-medium text-slate-700 mb-2">
-                <span>Overall Progress</span>
-                <span>{overallProgress}%</span>
+    <main className="min-h-full bg-[#f3f3f3] p-2.5 sm:p-3">
+      <div className="w-full space-y-2.5">
+        <section className="rounded-lg border border-[#dddbda] bg-white px-3 py-2 shadow-2xs">
+          <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between lg:gap-3">
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[#0176d3] text-white">
+                <Flag size={15} />
               </div>
-              <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
-                <div
-                  className="h-full rounded-full bg-blue-500 transition-all duration-500"
-                  style={{ width: `${overallProgress}%` }}
-                />
-              </div>
-            </div> */}
-                        <div className="flex items-end gap-4">
-              <div className="w-full max-w-xs">
-                <div className="flex items-center justify-between text-sm font-medium text-slate-700 mb-2">
-                  <span>Overall Progress</span>
-                  <span>{overallProgress}%</span>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">Campaign Milestones</span>
+                  {campaignNo ? (
+                    <Link
+                      href={`/campaigns/${campaignId}`}
+                      className="rounded bg-[#eef4ff] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#0176d3] hover:underline"
+                    >
+                      {campaignNo}
+                    </Link>
+                  ) : null}
+                  <span className="rounded bg-[#f3f3f3] px-1.5 py-0.5 text-[10px] font-semibold text-[#444444]">
+                    {milestones.length} Milestone{milestones.length === 1 ? "" : "s"}
+                  </span>
+                  <span className="rounded bg-[#ebf7e6] px-1.5 py-0.5 text-[10px] font-semibold text-[#2e844a]">
+                    {totalTasksDone}/{totalTasksCount} Tasks Done
+                  </span>
                 </div>
-                <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+                <h1 className="mt-0.5 truncate text-sm font-bold text-[#032d60]" title={campaignName}>{campaignName}</h1>
+              </div>
+            </div>
+
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <div className="hidden w-36 sm:block">
+                <div className="mb-1 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">
+                  <span>Progress</span>
+                  <span className="text-[#0176d3]">{overallProgress}%</span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#e5e5e5]">
                   <div
-                    className="h-full rounded-full bg-blue-500 transition-all duration-500"
+                    className="h-full rounded-full bg-[#0176d3] transition-all duration-500"
                     style={{ width: `${overallProgress}%` }}
                   />
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => setShowCreateForm(true)}
-                className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-slate-800"
+                onClick={() => router.push("/milestones")}
+                className="inline-flex h-8 items-center gap-1 rounded-full border border-[#747474] bg-white px-3 text-xs font-semibold text-[#0176d3] transition hover:bg-[#f3f3f3]"
               >
-                <Plus size={16} />
+                <ArrowLeft size={13} />
+                Milestones
+              </button>
+              {campaignId && campaignId !== "general" ? (
+                <Link
+                  href={`/campaigns/${campaignId}`}
+                  className="inline-flex h-8 items-center gap-1 rounded-full border border-[#747474] bg-white px-3 text-xs font-semibold text-[#0176d3] transition hover:bg-[#f3f3f3]"
+                >
+                  Campaign
+                  <ExternalLink size={12} />
+                </Link>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => setShowCreateForm(true)}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-[#0176d3] px-3.5 text-xs font-semibold text-white transition hover:bg-[#014486]"
+              >
+                <Plus size={13} />
                 New Milestone
               </button>
             </div>
-
           </div>
         </section>
-
-                {showCreateForm && (
-          <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-sm font-semibold text-slate-900">New Milestone</h2>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => { setShowCreateForm(false); setCreateForm({ title: "", description: "", start_date: "", end_date: "", assignee_id: "", status: "Not Started" }); }}
-                  disabled={savingCreate}
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCreateMilestone}
-                  disabled={savingCreate || !createForm.title.trim()}
-                  className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
-                >
-                  {savingCreate ? "Creating..." : "Create Milestone"}
-                </button>
-              </div>
-            </div>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              <div className="md:col-span-2">
-                <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Title *</label>
-                <input
-                  type="text"
-                  value={createForm.title}
-                  onChange={(e) => setCreateForm(prev => ({ ...prev, title: e.target.value }))}
-                  placeholder="Milestone title"
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Start Date</label>
-                <input
-                  type="date"
-                  value={createForm.start_date}
-                  onChange={(e) => setCreateForm(prev => ({ ...prev, start_date: e.target.value }))}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Due Date</label>
-                <input
-                  type="date"
-                  value={createForm.end_date}
-                  onChange={(e) => setCreateForm(prev => ({ ...prev, end_date: e.target.value }))}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Assignee</label>
-                <select
-                  value={createForm.assignee_id}
-                  onChange={(e) => setCreateForm(prev => ({ ...prev, assignee_id: e.target.value }))}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                >
-                  <option value="">Unassigned</option>
-                  {users.map((u) => (
-                    <option key={u.id} value={u.id}>{u.name}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Status</label>
-                <select
-                  value={createForm.status}
-                  onChange={(e) => setCreateForm(prev => ({ ...prev, status: e.target.value }))}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                >
-                  <option value="Not Started">Not Started</option>
-                  <option value="In Progress">In Progress</option>
-                  <option value="Completed">Completed</option>
-                </select>
-              </div>
-            
-                        <div className="md:col-span-2">
-                <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Description</label>
-                <textarea
-                  value={createForm.description}
-                  onChange={(e) => setCreateForm(prev => ({ ...prev, description: e.target.value }))}
-                  rows={3}
-                  placeholder="Optional description"
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                />
-              </div>
-              {/* <div className="md:col-span-2">
-                <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Tasks</label>
-                <div className="mt-1 flex gap-2">
-                  <input
-                    type="text"
-                    value={newTaskTitle}
-                    onChange={(e) => setNewTaskTitle(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && newTaskTitle.trim()) {
-                        e.preventDefault();
-                        setCreateTasks(prev => [...prev, { id: Date.now(), title: newTaskTitle.trim() }]);
-                        setNewTaskTitle("");
-                      }
-                    }}
-                    placeholder="Task title and press Enter"
-                    className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!newTaskTitle.trim()) return;
-                      setCreateTasks(prev => [...prev, { id: Date.now(), title: newTaskTitle.trim() }]);
-                      setNewTaskTitle("");
-                    }}
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                  >
-                    Add
-                  </button>
-                </div>
-                {createTasks.length > 0 && (
-                  <ul className="mt-2 space-y-1">
-                    {createTasks.map((task) => (
-                      <li key={task.id} className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700">
-                        {task.title}
-                        <button
-                          type="button"
-                          onClick={() => setCreateTasks(prev => prev.filter(t => t.id !== task.id))}
-                          className="text-xs text-red-500 hover:text-red-700"
-                        >
-                          Remove
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div> */}
-
-                            <div className="md:col-span-2">
-                <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Tasks</label>
-                <button
-                  type="button"
-                  onClick={() => { setTaskForm({ title: "", task_type: "Generic Task", priority: "Medium", assignee_id: "" }); setTaskModalOpen(true); }}
-                  className="mt-1 inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  <Plus size={13} /> Add Task
-                </button>
-                {createTasks.length > 0 && (
-                  <ul className="mt-2 space-y-1">
-                    {createTasks.map((task) => (
-                      <li key={task.id} className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700">
-                        <span>
-                          {task.title}
-                          <span className="ml-2 text-xs text-slate-400">{task.task_type} · {task.priority}</span>
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setCreateTasks(prev => prev.filter(t => t.id !== task.id))}
-                          className="text-xs text-red-500 hover:text-red-700"
-                        >
-                          Remove
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-
-            </div>
-          </section>
-
-        )}
-
 
         {loading ? (
           <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-500 shadow-sm">
@@ -629,52 +440,39 @@ export default function CampaignMilestonesPage() {
           </div>
         ) : (
           <>
-            <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm overflow-x-auto">
-              <div className="flex min-w-max items-start justify-between gap-0">
-                {milestones.map((milestone, idx) => (
-                  <div key={milestone.id} className="flex flex-1 items-center">
-                    <div className="flex flex-col items-center">
-                      <div
-                        onClick={() => router.push(`/milestones/${campaignId}/${milestone.id}`)}
-                        className={`flex h-12 w-12 items-center justify-center rounded-full border text-sm font-semibold shadow-sm transition-colors duration-500 cursor-pointer hover:scale-110 hover:shadow-md ${trackerNodeStyles(
-                          milestone.status
-                        )}`}
-                      >
-                        {String(idx + 1).padStart(2, "0")}
-                      </div>
-                      <p className="mt-3 w-24 text-center text-xs font-semibold uppercase tracking-wider text-slate-500 truncate" title={milestone.title}>
-                        {milestone.title || "Milestone"}
-                      </p>
-                    </div>
-                    {idx < milestones.length - 1 ? (
-                      <div className={`mx-4 mt-0 h-1 w-24 rounded-full transition-colors duration-500 ${trackerLineStyles(milestone.status)}`} />
-                    ) : null}
-                  </div>
-                ))}
-              </div>
-            </section>
-
-            <section className="space-y-4">
+            <section className="space-y-2.5">
               {milestones.map((milestone, idx) => {
                 const isExpanded = expandedMilestones.has(milestone.id);
                 return (
-                  <div key={milestone.id} className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm transition-all">
-                    {/* <button
-                      onClick={() => toggleExpand(milestone.id)}
-                      className="flex w-full items-center justify-between gap-4 p-5 text-left hover:bg-slate-50"
-                    > */}
+                  <div key={milestone.id} className="overflow-hidden rounded-lg border border-[#dddbda] bg-white shadow-2xs transition-all">
                         <div
                             onClick={() => toggleExpand(milestone.id)}
-                            className="flex w-full cursor-pointer items-center justify-between gap-4 p-5 text-left hover:bg-slate-50"
+                            className="flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left hover:bg-[#fafaf9]"
                           >
 
-                      <div className="flex items-center gap-4">
-                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-slate-100 text-sm font-semibold text-slate-600">
+                      <div className="flex min-w-0 flex-1 items-center gap-3">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xs font-semibold text-slate-600">
                           {String(idx + 1).padStart(2, "0")}
                         </div>
-                        <div>
-                          <h3 className="font-semibold text-slate-900">{milestone.title}</h3>
-                          <div className="mt-1 flex items-center gap-3 text-xs text-slate-500">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <Link
+                              href={`/milestones/${campaignId}/${milestone.id}`}
+                              onClick={(e) => e.stopPropagation()}
+                              title={milestone.title}
+                              className="truncate font-semibold text-[#0176d3] hover:underline"
+                            >
+                              {milestone.title}
+                            </Link>
+                            <Link
+                              href={`/milestones/${campaignId}/${milestone.id}`}
+                              onClick={(e) => e.stopPropagation()}
+                              className="shrink-0 rounded bg-[#eef4ff] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#0176d3] hover:underline"
+                            >
+                              {milestone.auto_number || `MS-${String(idx + 1).padStart(3, "0")}`}
+                            </Link>
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
                             <span>{formatDateLabel(milestone.start_date)} - {formatDateLabel(milestone.end_date)}</span>
                             <span>•</span>
                             <span className="flex items-center gap-1.5">
@@ -685,7 +483,7 @@ export default function CampaignMilestonesPage() {
                         </div>
                       </div>
                       
-                      <div className="flex items-center gap-6">
+                      <div className="flex shrink-0 items-center gap-4">
                         <div className="hidden sm:block w-32">
                           <div className="flex items-center justify-between text-xs font-medium text-slate-600 mb-1.5">
                             <span>{milestone.progress}%</span>
@@ -765,18 +563,18 @@ export default function CampaignMilestonesPage() {
 
                         {(!milestone.tasks || milestone.tasks.length === 0) ? ( */}
                          {isExpanded && (
-  <div className="border-t border-slate-100 bg-slate-50/50 p-5">
+  <div className="border-t border-[#dddbda] bg-[#f3f3f3]/60 p-3">
     {editingMilestoneId === milestone.id ? (
       // EDIT MODE
-      <div className="mb-4 space-y-3">
-        <div className="flex items-center justify-between mb-4">
-          <h4 className="text-sm font-semibold text-slate-900">Edit Milestone</h4>
+      <div className="space-y-3 rounded-lg border border-[#dddbda] bg-white p-3.5 shadow-2xs">
+        <div className="flex items-center justify-between border-b border-[#f3f3f3] pb-2">
+          <h4 className="text-xs font-bold uppercase tracking-wider text-[#032d60]">Edit Milestone</h4>
           <div className="flex gap-2">
             <button
               type="button"
               onClick={cancelEditingMilestone}
               disabled={savingMilestone}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+              className="rounded-full border border-[#747474] bg-white px-3 py-1 text-xs font-semibold text-[#444444] hover:bg-[#f3f3f3] disabled:opacity-60"
             >
               Cancel
             </button>
@@ -784,58 +582,34 @@ export default function CampaignMilestonesPage() {
               type="button"
               onClick={() => saveMilestoneChanges(milestone.id)}
               disabled={savingMilestone}
-              className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+              className="rounded-full bg-[#0176d3] px-3.5 py-1 text-xs font-semibold text-white hover:bg-[#014486] disabled:opacity-60"
             >
               {savingMilestone ? "Saving..." : "Save Changes"}
             </button>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-4">
           <div className="md:col-span-2">
-            <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">
               Title
             </label>
             <input
               type="text"
               value={editForm.title}
               onChange={(e) => setEditForm(prev => ({ ...prev, title: e.target.value }))}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              className="mt-1 h-8 w-full rounded-md border border-[#c9c9c9] bg-white px-2.5 text-xs text-[#181818] outline-none focus:border-[#0176d3]"
             />
           </div>
 
           <div>
-            <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              Start Date
-            </label>
-            <input
-              type="date"
-              value={editForm.start_date}
-              onChange={(e) => setEditForm(prev => ({ ...prev, start_date: e.target.value }))}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-            />
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              Due Date
-            </label>
-            <input
-              type="date"
-              value={editForm.end_date}
-              onChange={(e) => setEditForm(prev => ({ ...prev, end_date: e.target.value }))}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-            />
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">
               Assignee
             </label>
             <select
               value={editForm.assignee_id}
               onChange={(e) => setEditForm(prev => ({ ...prev, assignee_id: e.target.value }))}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              className="mt-1 h-8 w-full rounded-md border border-[#c9c9c9] bg-white px-2 text-xs text-[#181818] outline-none focus:border-[#0176d3]"
             >
               <option value="">Unassigned</option>
               {users.map((u) => (
@@ -847,13 +621,13 @@ export default function CampaignMilestonesPage() {
           </div>
 
           <div>
-            <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">
               Status
             </label>
             <select
               value={editForm.status}
               onChange={(e) => setEditForm(prev => ({ ...prev, status: e.target.value }))}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              className="mt-1 h-8 w-full rounded-md border border-[#c9c9c9] bg-white px-2 text-xs text-[#181818] outline-none focus:border-[#0176d3]"
             >
               <option value="Not Started">Not Started</option>
               <option value="In Progress">In Progress</option>
@@ -861,218 +635,247 @@ export default function CampaignMilestonesPage() {
             </select>
           </div>
 
-          <div className="md:col-span-2">
-            <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+          <div>
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">
+              Start Date
+            </label>
+            <input
+              type="date"
+              value={editForm.start_date}
+              onChange={(e) => setEditForm(prev => ({ ...prev, start_date: e.target.value }))}
+              className="mt-1 h-8 w-full rounded-md border border-[#c9c9c9] bg-white px-2.5 text-xs text-[#181818] outline-none focus:border-[#0176d3]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">
+              Due Date
+            </label>
+            <input
+              type="date"
+              value={editForm.end_date}
+              onChange={(e) => setEditForm(prev => ({ ...prev, end_date: e.target.value }))}
+              className="mt-1 h-8 w-full rounded-md border border-[#c9c9c9] bg-white px-2.5 text-xs text-[#181818] outline-none focus:border-[#0176d3]"
+            />
+          </div>
+
+          <div className="md:col-span-4">
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">
               Description
             </label>
             <textarea
               value={editForm.description}
               onChange={(e) => setEditForm(prev => ({ ...prev, description: e.target.value }))}
-              rows={4}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              rows={3}
+              className="mt-1 w-full rounded-md border border-[#c9c9c9] bg-white px-2.5 py-2 text-xs leading-relaxed text-[#181818] outline-none focus:border-[#0176d3]"
             />
           </div>
         </div>
       </div>
     ) : (
-      // VIEW MODE
-      <>
-        <div className="mb-4 flex items-center justify-between">
-          <h4 className="text-sm font-semibold text-slate-900">Milestone Details</h4>
-          {/* <button
-            type="button"
-            onClick={() => startEditingMilestone(milestone)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            <Pencil size={14} />
-            Edit
-          </button> */}
-                    <div className="relative" ref={openActionMenuId === milestone.id ? actionMenuRef : null}>
+      <LightningRecordTabs
+        defaultTab="details"
+        rightSlot={
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setOpenActionMenuId(prev => prev === milestone.id ? null : milestone.id);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              onClick={() => setCreateTaskForMilestoneId(milestone.id)}
+              className="inline-flex h-7 items-center gap-1 rounded-full bg-[#0176d3] px-2.5 text-[11px] font-semibold text-white hover:bg-[#014486]"
             >
-              Actions
-              <ChevronDown size={12} />
+              <Plus size={12} />
+              New Task
             </button>
-            {openActionMenuId === milestone.id && (
-              <div className="absolute right-0 top-full z-10 mt-1 w-36 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setOpenActionMenuId(null);
-                    startEditingMilestone(milestone);
-                  }}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  <Pencil size={13} />
-                  Edit
-                </button>
-                <button
-                  type="button"
-                  disabled={deletingMilestoneId === milestone.id}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setOpenActionMenuId(null);
-                    handleDeleteMilestone(milestone.id);
-                  }}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-60"
-                >
-                  <Trash2 size={13} />
-                  {deletingMilestoneId === milestone.id ? "Deleting..." : "Delete"}
-                </button>
+            <Link
+              href={`/milestones/${campaignId}/${milestone.id}`}
+              className="inline-flex h-7 items-center gap-1 rounded-full border border-[#dddbda] bg-white px-2.5 text-[11px] font-semibold text-[#0176d3] hover:bg-[#eef4ff]"
+            >
+              Open Record <ExternalLink size={11} />
+            </Link>
+            <div className="relative" ref={openActionMenuId === milestone.id ? actionMenuRef : null}>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOpenActionMenuId(prev => prev === milestone.id ? null : milestone.id);
+                }}
+                className="inline-flex h-7 items-center gap-1 rounded-full border border-[#747474] bg-white px-2.5 text-[11px] font-semibold text-[#181818] hover:bg-[#f3f3f3]"
+              >
+                Actions
+                <ChevronDown size={11} />
+              </button>
+              {openActionMenuId === milestone.id && (
+                <div className="absolute right-0 top-full z-20 mt-1 w-36 overflow-hidden rounded-lg border border-[#dddbda] bg-white shadow-lg">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setOpenActionMenuId(null);
+                      startEditingMilestone(milestone);
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-xs font-medium text-[#181818] hover:bg-[#eef4ff] hover:text-[#0176d3]"
+                  >
+                    <Pencil size={13} />
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingMilestoneId === milestone.id}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setOpenActionMenuId(null);
+                      handleDeleteMilestone(milestone.id);
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-xs font-medium text-[#ba0517] hover:bg-red-50 disabled:opacity-60"
+                  >
+                    <Trash2 size={13} />
+                    {deletingMilestoneId === milestone.id ? "Deleting..." : "Delete"}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        }
+        tabs={[
+          {
+            id: "details",
+            label: "Milestone Details",
+            icon: FileText,
+            content: (
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
+                  <div className="rounded-md border border-[#dddbda] bg-[#fafaf9] px-3 py-2 md:col-span-2">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">Title</p>
+                    <p className="mt-0.5 text-xs font-bold text-[#032d60]">{milestone.title || "-"}</p>
+                  </div>
+                  <div className="rounded-md border border-[#dddbda] bg-[#fafaf9] px-3 py-2">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">Assignee</p>
+                    <p className="mt-0.5 text-xs font-semibold text-[#181818]">{milestone.assignee_name || "Unassigned"}</p>
+                  </div>
+                  <div className="rounded-md border border-[#dddbda] bg-[#fafaf9] px-3 py-2">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">Status</p>
+                    <p className="mt-0.5 text-xs font-semibold text-[#181818]">{milestone.status || "Not Started"}</p>
+                  </div>
+                  <div className="rounded-md border border-[#dddbda] bg-[#fafaf9] px-3 py-2">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">Start Date</p>
+                    <p className="mt-0.5 text-xs font-medium text-[#181818]">{formatDateLabel(milestone.start_date)}</p>
+                  </div>
+                  <div className="rounded-md border border-[#dddbda] bg-[#fafaf9] px-3 py-2">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">Due Date</p>
+                    <p className="mt-0.5 text-xs font-medium text-[#181818]">{formatDateLabel(milestone.end_date)}</p>
+                  </div>
+                  <div className="rounded-md border border-[#dddbda] bg-[#fafaf9] px-3 py-2 md:col-span-2">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">Progress</p>
+                    <p className="mt-0.5 text-xs font-semibold text-[#0176d3]">
+                      {milestone.progress || 0}% ({milestone.tasks_done || 0}/{milestone.task_count || 0} tasks done)
+                    </p>
+                  </div>
+                </div>
+                <div className="rounded-md border border-[#dddbda] bg-white px-3 py-2.5">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">Description</p>
+                  <p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-[#444444]">{milestone.description || "-"}</p>
+                </div>
               </div>
-            )}
-          </div>
-
-        </div>
-
-          <div className="mb-4 grid grid-cols-1 gap-3 md:grid-cols-2">
-            <div className="rounded-xl border border-slate-200 bg-white p-3">
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Title</p>
-              <p className="mt-1 text-sm font-semibold text-slate-900">{milestone.title || "-"}</p>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-3">
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Assignee</p>
-              <p className="mt-1 text-sm text-slate-700">{milestone.assignee_name || "Unassigned"}</p>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-3">
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Start Date</p>
-              <p className="mt-1 text-sm text-slate-700">{formatDateLabel(milestone.start_date)}</p>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-3">
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Due Date</p>
-              <p className="mt-1 text-sm text-slate-700">{formatDateLabel(milestone.end_date)}</p>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-3">
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Status</p>
-              <p className="mt-1 text-sm text-slate-700">{milestone.status || "Not Started"}</p>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-3 md:col-span-2">
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Description</p>
-              <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-slate-700">{milestone.description || "-"}</p>
-            </div>
-          </div>
-        </>
-      )}
-
-      {(!milestone.tasks || milestone.tasks.length === 0) ? (
-
-
-                          <p className="text-sm text-slate-500 text-center py-4">No tasks in this milestone.</p>
-                        ) : (
-                          <div className="space-y-3">
-                            {milestone.tasks.map(task => {
-                              const isCompleted = task.status === "Completed";
-                              return (
-                                // <div
-                                //   key={task.id}
-                                //   className={`flex items-center gap-4 rounded-xl border p-4 transition-colors ${
-                                //     isCompleted ? "border-emerald-200 bg-emerald-50/30" : "border-slate-200 bg-white hover:border-blue-300"
-                                //   }`}
-                                // >
-                                  
-                                //   <div className="flex-1 min-w-0">
-                                //     <p className={`text-sm font-medium truncate transition-colors ${isCompleted ? "text-slate-500 line-through" : "text-slate-900"}`}>
-                                //       {task.title}
-                                //     </p>
-                                //     <div className="mt-1 flex items-center gap-2">
-                                //       <span className="rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
-                                //         {task.task_type}
-                                //       </span>
-                                //       <span className="text-[11px] text-slate-500">
-                                //         {task.assignee_name !== "-" ? task.assignee_name : "Unassigned"}
-                                //       </span>
-                                //     </div>
-                                //     <div className="mt-2 flex items-center gap-2">
-                                //       <select
-                                //         value={task.assignee_id || ""}
-                                //         onChange={(e) => handleTaskAssign(milestone, task.id, e.target.value)}
-                                //         disabled={assigningTaskId === task.id}
-                                //         className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:opacity-60"
-                                //       >
-                                //         <option value="">Unassigned</option>
-                                //         {users.map((u) => (
-                                //           <option key={u.id} value={u.id}>
-                                //             {u.name}
-                                //           </option>
-                                //         ))}
-                                //       </select>
-                                //       {assignmentNoticeByTaskId[task.id] ? (
-                                //         <span className="text-[11px] font-semibold text-emerald-600">
-                                //           {assignmentNoticeByTaskId[task.id]}
-                                //         </span>
-                                //       ) : null}
-                                //     </div>
-                                //   </div>
-                                // </div>
-                                <div
-  key={task.id}
-  className={`relative flex items-center gap-4 rounded-xl border p-4 transition-colors ${
-    isCompleted ? "border-emerald-200 bg-emerald-50/30" : "border-slate-200 bg-white hover:border-blue-300"
-  }`}
->
-  
-  <div className="flex-1 min-w-0">
-    <p className={`text-sm font-medium truncate transition-colors ${isCompleted ? "text-slate-500 line-through" : "text-slate-900"}`}>
-      {task.title}
-    </p>
-    <div className="mt-1 flex items-center gap-2">
-      <span className="rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
-        {task.task_type}
-      </span>
-      <span className="text-[11px] text-slate-500">
-        {task.assignee_name !== "-" ? task.assignee_name : "Unassigned"}
-      </span>
-    </div>
-    <div className="mt-2 flex items-center gap-2">
-      <select
-        value={task.assignee_id || ""}
-        onChange={(e) => handleTaskAssign(milestone, task.id, e.target.value)}
-        disabled={assigningTaskId === task.id}
-        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:opacity-60"
-      >
-        <option value="">Unassigned</option>
-        {users.map((u) => (
-          <option key={u.id} value={u.id}>
-            {u.name}
-          </option>
-        ))}
-      </select>
-      {assignmentNoticeByTaskId[task.id] ? (
-        <span className="text-[11px] font-semibold text-emerald-600">
-          {assignmentNoticeByTaskId[task.id]}
-        </span>
-      ) : null}
-    </div>
+            ),
+          },
+          {
+            id: "tasks",
+            label: "Tasks",
+            icon: ListChecks,
+            count: Array.isArray(milestone.tasks) ? milestone.tasks.length : 0,
+            content: !milestone.tasks || milestone.tasks.length === 0 ? (
+              <p className="py-5 text-center text-xs text-[#706e6b]">No tasks in this milestone.</p>
+            ) : (
+              <div className="overflow-x-auto rounded-md border border-[#dddbda] bg-white">
+                <table className="salesforce-table">
+                  <thead>
+                    <tr>
+                      <th>Task Title</th>
+                      <th>Task No.</th>
+                      <th>Task Type</th>
+                      <th>Status</th>
+                      <th>Assignee</th>
+                      <th className="text-right">Open</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {milestone.tasks.map((task, tIdx) => {
+                      const isCompleted = task.status === "Completed";
+                      const returnTo = `/milestones/${campaignId}`;
+                      const taskHref = `/tasks/${encodeURIComponent(`milestone:${task.id}`)}?returnTo=${encodeURIComponent(returnTo)}`;
+                      return (
+                        <tr key={task.id}>
+                          <td>
+                            <Link
+                              href={taskHref}
+                              className={`font-semibold hover:underline ${
+                                isCompleted ? "text-[#706e6b] line-through" : "text-[#0176d3]"
+                              }`}
+                            >
+                              {task.title}
+                            </Link>
+                          </td>
+                          <td>
+                            <Link
+                              href={taskHref}
+                              className="inline-block rounded bg-[#eef4ff] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#0176d3] hover:underline"
+                            >
+                              {task.auto_number || `TSK-${String(tIdx + 1).padStart(3, "0")}`}
+                            </Link>
+                          </td>
+                          <td className="text-xs text-[#444444]">{task.task_type || "Generic Task"}</td>
+                          <td>
+                            <span className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${statusBadgeStyles(task.status)}`}>
+                              {task.status || "Not Started"}
+                            </span>
+                          </td>
+                          <td onClick={(e) => e.stopPropagation()}>
+                            <div className="flex items-center gap-1.5">
+                              <select
+                                value={task.assignee_id || ""}
+                                onChange={(e) => handleTaskAssign(milestone, task.id, e.target.value)}
+                                disabled={assigningTaskId === task.id}
+                                className="rounded-md border border-[#c9c9c9] bg-white px-2 py-1 text-xs text-[#181818] outline-none focus:border-[#0176d3] disabled:opacity-60"
+                              >
+                                <option value="">Unassigned</option>
+                                {users.map((u) => (
+                                  <option key={u.id} value={u.id}>
+                                    {u.name}
+                                  </option>
+                                ))}
+                              </select>
+                              {assignmentNoticeByTaskId[task.id] ? (
+                                <span className="text-[11px] font-semibold text-[#2e844a]">
+                                  {assignmentNoticeByTaskId[task.id]}
+                                </span>
+                              ) : null}
+                            </div>
+                          </td>
+                          <td className="text-right">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                router.push(taskHref);
+                              }}
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#0176d3] text-white transition hover:bg-[#014486]"
+                              title="View task details"
+                            >
+                              <ChevronRight size={13} />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ),
+          },
+        ]}
+      />
+    )}
   </div>
-
-  {/* Navigation arrow button */}
-  <button
-    type="button"
-    onClick={(e) => {
-      e.stopPropagation();
-      const returnTo = `/milestones/${campaignId}`;
-      router.push(`/tasks/milestone:${task.id}?returnTo=${encodeURIComponent(returnTo)}`);
-    }}
-    className="absolute bottom-2 right-2 flex h-7 w-7 items-center justify-center rounded-full bg-blue-600 text-white transition hover:bg-blue-700 hover:scale-110"
-    title="View task details"
-  >
-    <ChevronRight size={14} />
-  </button>
-</div>
-
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    )}
+)}
                   </div>
                 );
               })}
@@ -1081,102 +884,26 @@ export default function CampaignMilestonesPage() {
         )}
       </div>
    
-        {taskModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-            <div className="absolute inset-0 bg-slate-900/40" onClick={() => setTaskModalOpen(false)} />
-            <div className="relative w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
-              <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-                <p className="text-sm font-semibold text-slate-900">Add Task</p>
-                <button type="button" onClick={() => setTaskModalOpen(false)} className="rounded-lg border border-slate-300 bg-white p-1.5 text-slate-700 hover:bg-slate-50">
-                  <X size={15} />
-                </button>
-              </div>
-              <div className="space-y-4 px-5 py-4">
-                <div>
-                  <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Title *</label>
-                  <input
-                    type="text"
-                    value={taskForm.title}
-                    onChange={(e) => setTaskForm(prev => ({ ...prev, title: e.target.value }))}
-                    placeholder="Task title"
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Task Type</label>
-                  <div className="mt-1 flex flex-wrap gap-2">
-                    {["Generic Task", "LinkedIn Post", "Social Media Post", "Blog Post", "Cold Email Campaign", "Company Research", "Email Newsletter", "Campaign Analysis"].map(tt => (
-                      <button
-                        key={tt}
-                        type="button"
-                        onClick={() => setTaskForm(prev => ({ ...prev, task_type: tt }))}
-                        className={`rounded-full border px-3 py-1 text-xs font-semibold transition ${taskForm.task_type === tt ? "border-blue-500 bg-blue-500 text-white" : "border-slate-300 bg-white text-slate-700 hover:border-slate-400"}`}
-                      >
-                        {tt}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Priority</label>
-                  <div className="mt-1 flex gap-2">
-                    {["Low", "Medium", "High", "Urgent"].map(p => (
-                      <button
-                        key={p}
-                        type="button"
-                        onClick={() => setTaskForm(prev => ({ ...prev, priority: p }))}
-                        className={`rounded-full border px-3 py-1 text-xs font-semibold transition ${taskForm.priority === p ? "border-blue-500 bg-blue-500 text-white" : "border-slate-300 bg-white text-slate-700 hover:border-slate-400"}`}
-                      >
-                        {p}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Assignee</label>
-                  <select
-                    value={taskForm.assignee_id}
-                    onChange={(e) => setTaskForm(prev => ({ ...prev, assignee_id: e.target.value }))}
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                  >
-                    <option value="">Unassigned</option>
-                    {users.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
-                  </select>
-                </div>
-              {/* </div>
-              <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-4">
-                            </div> */}
-                <div>
-                  <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Due Date</label>
-                  <input
-                    type="date"
-                    value={taskForm.due_date || ""}
-                    onChange={(e) => setTaskForm(prev => ({ ...prev, due_date: e.target.value }))}
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                  />
-                </div>
-              </div>
-              <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-4">
-
-                <button type="button" onClick={() => setTaskModalOpen(false)} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={!taskForm.title.trim()}
-                  onClick={() => {
-                    if (!taskForm.title.trim()) return;
-                    setCreateTasks(prev => [...prev, { id: Date.now(), ...taskForm }]);
-                    setTaskModalOpen(false);
-                  }}
-                  className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
-                >
-                  Add Task
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
+      <CreateMilestoneModal
+        open={showCreateForm}
+        onClose={() => setShowCreateForm(false)}
+        campaignId={campaignId}
+        campaignName={campaignName}
+        campaignDescription={milestones[0]?.description || ""}
+        users={users}
+        onCreated={reloadMilestones}
+      />
+      <CreateTaskModal
+        open={Boolean(createTaskForMilestoneId)}
+        onClose={() => setCreateTaskForMilestoneId("")}
+        campaignId={campaignId}
+        campaignName={campaignName}
+        campaignDescription={milestones[0]?.description || ""}
+        milestones={milestones}
+        defaultMilestoneId={createTaskForMilestoneId}
+        users={users}
+        onCreated={reloadMilestones}
+      />
     </main>
   );
 }

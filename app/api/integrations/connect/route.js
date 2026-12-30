@@ -6,6 +6,12 @@ function getBaseUrl() {
   return String(process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000").replace(/\/+$/, "");
 }
 
+function resolveSafeReturnPath(raw) {
+  const val = String(raw || "").trim();
+  if (val.startsWith("/") && !val.startsWith("//")) return val;
+  return "/create-post";
+}
+
 export async function GET(req) {
   try {
     const session = await getSessionFromCookies();
@@ -13,6 +19,7 @@ export async function GET(req) {
 
     const url = new URL(req.url);
     const provider = String(url.searchParams.get("provider") || "").toLowerCase();
+    const returnTo = resolveSafeReturnPath(url.searchParams.get("returnTo"));
 
     const redirectUri = `${getBaseUrl()}/api/integrations/callback`;
     const state = crypto.randomBytes(16).toString("hex");
@@ -76,7 +83,7 @@ export async function GET(req) {
     }
 
     if (!authUrl) {
-      return NextResponse.redirect(`${getBaseUrl()}/create-post?error=not_configured&provider=${provider}`);
+      return NextResponse.redirect(`${getBaseUrl()}${returnTo}?error=not_configured&provider=${provider}`);
     }
 
     const res = NextResponse.redirect(authUrl.toString());
@@ -88,6 +95,13 @@ export async function GET(req) {
       maxAge: 600,
     });
     res.cookies.set("oauth_provider", provider, {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
+      path: "/",
+      maxAge: 600,
+    });
+    res.cookies.set("oauth_return_to", returnTo, {
       httpOnly: true,
       sameSite: "lax",
       secure: process.env.NODE_ENV === "production",

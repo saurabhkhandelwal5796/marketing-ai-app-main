@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   LineChart,
   Line,
@@ -18,6 +18,12 @@ import {
 } from "recharts";
 
 export default function DashboardCharts({ rows, campaigns, loading }) {
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
   // 1. Process Data for Line Chart (Open vs Click Trend over time)
   const lineChartData = useMemo(() => {
     if (!rows.length) return [];
@@ -76,28 +82,28 @@ export default function DashboardCharts({ rows, campaigns, loading }) {
 
   if (loading) {
     return (
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="col-span-1 h-[350px] animate-pulse rounded-xl bg-slate-100 lg:col-span-7"></div>
-        <div className="col-span-1 h-[350px] animate-pulse rounded-xl bg-slate-100 lg:col-span-5"></div>
+      <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-12">
+        <div className="col-span-1 h-[240px] animate-pulse rounded-lg bg-slate-100 lg:col-span-7"></div>
+        <div className="col-span-1 h-[240px] animate-pulse rounded-lg bg-slate-100 lg:col-span-5"></div>
       </div>
     );
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-2.5">
       {/* 2-Column Layout */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-12">
         
         {/* LEFT: Line Chart (60%) */}
-        <div className="col-span-1 flex flex-col rounded-xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-7">
-          <div className="mb-4">
-            <h3 className="text-base font-semibold text-slate-900">Engagement Trend</h3>
-            <p className="text-xs text-slate-500">Opens vs Clicks over time</p>
+        <div className="col-span-1 flex flex-col rounded-lg border border-[#dddbda] bg-white p-3 shadow-2xs lg:col-span-7">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[#032d60]">Engagement Trend</h3>
+            <span className="text-[11px] text-[#706e6b]">Opens vs Clicks</span>
           </div>
           
-          <div className="h-[280px] w-full">
-            {lineChartData.length > 0 ? (
-              <ResponsiveContainer width="100%" height="100%">
+          <div className="h-[205px] min-w-0 w-full">
+            {mounted && lineChartData.length > 0 ? (
+              <ResponsiveContainer width="100%" height={205} minWidth={0}>
                 <LineChart data={lineChartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
                   <XAxis dataKey="date" tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} minTickGap={20} />
@@ -118,15 +124,15 @@ export default function DashboardCharts({ rows, campaigns, loading }) {
         </div>
 
         {/* RIGHT: Pie Chart (40%) */}
-        <div className="col-span-1 flex flex-col rounded-xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-5">
-          <div className="mb-4">
-            <h3 className="text-base font-semibold text-slate-900">Channel Distribution</h3>
-            <p className="text-xs text-slate-500">Volume breakdown by platform</p>
+        <div className="col-span-1 flex flex-col rounded-lg border border-[#dddbda] bg-white p-3 shadow-2xs lg:col-span-5">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[#032d60]">Channel Distribution</h3>
+            <span className="text-[11px] text-[#706e6b]">Volume by platform</span>
           </div>
           
-          <div className="h-[280px] w-full">
-            {pieData.length > 0 ? (
-              <ResponsiveContainer width="100%" height="100%">
+          <div className="h-[205px] min-w-0 w-full">
+            {mounted && pieData.length > 0 ? (
+              <ResponsiveContainer width="100%" height={205} minWidth={0}>
                 <PieChart>
                   <Pie
                     data={pieData}
@@ -154,14 +160,15 @@ export default function DashboardCharts({ rows, campaigns, loading }) {
       </div>
 
       {/* FULL WIDTH: Bar Chart */}
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="mb-4">
-          <h3 className="text-base font-semibold text-slate-900">Campaign Volume</h3>
-          <p className="text-xs text-slate-500">Total activities recorded per channel</p>
+      <div className="rounded-lg border border-[#dddbda] bg-white p-4 shadow-2xs">
+        <div className="mb-3">
+          <h3 className="text-sm font-semibold text-[#181818]">Campaign Volume</h3>
+          <p className="text-[11px] text-[#706e6b]">Total activities recorded per channel</p>
         </div>
         
-        <div className="h-[240px] w-full">
-          <ResponsiveContainer width="100%" height="100%">
+        <div className="h-[210px] min-w-0 w-full">
+          {mounted ? (
+          <ResponsiveContainer width="100%" height={210} minWidth={0}>
             <BarChart data={barData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }} barSize={40}>
               <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
               <XAxis dataKey="channel" tick={{ fontSize: 12, fill: '#64748b' }} axisLine={false} tickLine={false} />
@@ -170,9 +177,10 @@ export default function DashboardCharts({ rows, campaigns, loading }) {
                 cursor={{ fill: '#f1f5f9' }}
                 contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 12px rgba(0,0,0,0.1)', fontSize: '12px' }}
               />
-              <Bar dataKey="count" fill="#818cf8" radius={[4, 4, 0, 0]} />
+              <Bar dataKey="count" fill="#0176d3" radius={[4, 4, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
+          ) : null}
         </div>
       </div>
     </div>

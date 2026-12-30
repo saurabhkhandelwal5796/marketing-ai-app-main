@@ -698,27 +698,39 @@ Rules:
     }
 
     if (step === "milestone_generate") {
+      const safeToday = String(today || new Date().toISOString().slice(0, 10)).trim();
+      const customFocus = String(body?.userPrompt || "").trim();
       const prompt = `Return ONLY valid JSON with this shape:
 {
-  "description": "2-3 detailed paragraphs describing the milestone scope and why it matters.",
+  "title": "Concise, actionable milestone title",
+  "start_date": "YYYY-MM-DD",
+  "end_date": "YYYY-MM-DD",
+  "description": "2 detailed paragraphs describing the milestone scope, deliverables, and why it matters.",
   "tasks": [
     {
       "title": "...",
-      "taskType": "..."
+      "description": "1-2 actionable sentences describing what to execute and deliver.",
+      "taskType": "Generic Task",
+      "priority": "Medium"
     }
   ]
 }
 
+Today's date: ${safeToday}
 Campaign context:
 - Company: ${company}
-- Campaign: ${campaign}
+- Campaign Goal / Service: ${campaign}
+- Website: ${website}
 - Additional context: ${description}
+- User milestone focus/request: ${customFocus || "Create the highest-impact next milestone for this campaign."}
 
 Rules:
-- Write a practical milestone description tailored to the campaign context.
-- Include 4-6 suggested tasks that help execute the milestone.
-- taskType should be a short tag like Research, Outreach, Content, Review, Approval, Analysis, Operations, or Planning.
-- Keep tasks specific and actionable.`;
+- Choose realistic start_date (>= ${safeToday}) and end_date (1-4 weeks after start_date unless the request implies otherwise).
+- Write a practical, specific milestone title and description tailored to the company and campaign.
+- Include 4-6 suggested tasks that execute this milestone.
+- Each taskType MUST be one of: Generic Task, LinkedIn Post, Social Media Post, Blog Post, Marketing Video, Cold Email Campaign, Company Research, Email Newsletter, Campaign Analysis, Sales Coordination.
+- Each priority MUST be one of: Low, Medium, High, Urgent.
+- Keep tasks concrete and actionable.`;
 
       const raw = await callOpenAI({
         apiKey,
@@ -729,6 +741,9 @@ Rules:
             type: "object",
             additionalProperties: false,
             properties: {
+              title: { type: "string" },
+              start_date: { type: "string" },
+              end_date: { type: "string" },
               description: { type: "string" },
               tasks: {
                 type: "array",
@@ -739,13 +754,15 @@ Rules:
                   additionalProperties: false,
                   properties: {
                     title: { type: "string" },
+                    description: { type: "string" },
                     taskType: { type: "string" },
+                    priority: { type: "string" },
                   },
-                  required: ["title", "taskType"],
+                  required: ["title", "description", "taskType", "priority"],
                 },
               },
             },
-            required: ["description", "tasks"],
+            required: ["title", "start_date", "end_date", "description", "tasks"],
           },
         },
       });
@@ -757,7 +774,79 @@ Rules:
       return NextResponse.json(parsed);
     }
 
+    if (step === "milestone_pre_chat") {
+      const userMessage = String(body?.userMessage || "").trim();
+      const chatHistory = Array.isArray(body?.chatHistory) ? body.chatHistory : [];
+      const selectedPlanList = Array.isArray(selectedPlanSteps)
+        ? selectedPlanSteps.map((s, i) => `- ${i + 1}. ${s.title || s}: ${s.explanation || ""}`).join("\n")
+        : "(none selected)";
+
+      if (!userMessage) {
+        return NextResponse.json({ error: "Please enter a message for the AI assistant." }, { status: 400 });
+      }
+
+      const transcript = chatHistory
+        .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
+        .slice(-20)
+        .map((m) => `${m.role.toUpperCase()}: ${m.content}`)
+        .join("\n");
+
+      const prompt = `You are an interactive Marketing AI Planning Copilot helping the user plan their campaign milestones and tasks BEFORE generating the full roadmap.
+
+Return ONLY valid JSON:
+{
+  "reply": "Conversational, practical response (2-4 sentences). Confirm what requirements you captured (timeline, channels, deliverables, priorities) or suggest/ask 1 concise question if helpful.",
+  "readyToGenerate": true
+}
+
+Campaign context:
+- Company: ${company}
+- Campaign Goal / Service: ${campaign}
+- Website: ${website}
+- Description: ${description}
+- Selected marketing plan steps:
+${selectedPlanList}
+
+Conversation so far:
+${transcript || "(new conversation)"}
+
+Latest user message:
+${userMessage}
+
+Rules:
+- Be concise, helpful, and specific to this company and campaign.
+- Acknowledge exact timeline preferences, milestone phases, task types, or priorities the user mentions.
+- Set readyToGenerate to true once you have enough direction to generate a tailored milestone & task roadmap (almost always true after the user states a goal, timeline, or preference; false only if the user says they are still deciding and explicitly doesn't want to generate yet).`;
+
+      const raw = await callOpenAI({
+        apiKey,
+        prompt,
+        schema: {
+          name: "milestone_pre_chat_payload",
+          schema: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              reply: { type: "string" },
+              readyToGenerate: { type: "boolean" },
+            },
+            required: ["reply", "readyToGenerate"],
+          },
+        },
+      });
+      const parsed = extractJson(raw);
+      if (!parsed?.reply) throw new Error("Model returned invalid chat response.");
+      return NextResponse.json(parsed);
+    }
+
     if (step === "milestone_plan_generate") {
+      const preChatTranscript = Array.isArray(body?.preChatHistory)
+        ? body.preChatHistory
+            .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
+            .slice(-20)
+            .map((m) => `${m.role.toUpperCase()}: ${m.content}`)
+            .join("\n")
+        : "";
       const prompt = `Return ONLY valid JSON with this shape:
 {
   "duration_explanation": "First line must explain why this duration was chosen. You may add more lines afterwards.",
@@ -768,7 +857,7 @@ Rules:
       "start_date": "YYYY-MM-DD",
       "end_date": "YYYY-MM-DD",
       "tasks": [
-        { "title": "...", "task_type": "Generic Task" }
+        { "title": "...", "description": "1-2 clear sentences detailing what to do.", "task_type": "Generic Task" }
       ]
     }
   ]
@@ -786,8 +875,13 @@ Start date for the campaign plan:
 Selected marketing plan checkpoints (drives milestone breakdown):
 ${Array.isArray(selectedPlanSteps) ? selectedPlanSteps.map((s, i) => `- ${i + 1}. ${s.title}: ${s.explanation || ""}`).join("\n") : "(none provided)"}
 
+User conversation & specific requirements discussed before generating (FOLLOW THESE STRICTLY if provided):
+${preChatTranscript || "(no pre-generation chat; infer optimal plan from campaign context)"}
+
 Rules:
+- AI MUST honor any timeline, milestone count, channels, team constraints, or specific tasks discussed in the user conversation above!
 - AI MUST choose an appropriate campaign duration based on:
+  - user's pre-generation conversation preferences (highest priority if stated)
   - campaign goal/service
   - selected marketing plan checkpoints
   - complexity of work implied by those checkpoints
@@ -833,9 +927,10 @@ Rules:
                         additionalProperties: false,
                         properties: {
                           title: { type: "string" },
+                          description: { type: "string" },
                           task_type: { type: "string" },
                         },
-                        required: ["title", "task_type"],
+                        required: ["title", "description", "task_type"],
                       },
                     },
                   },
@@ -889,7 +984,7 @@ You MUST return ONLY valid JSON with this EXACT shape:
       "start_date": "YYYY-MM-DD",
       "end_date": "YYYY-MM-DD",
       "tasks": [
-        { "title": "specific actionable task name", "task_type": "Generic Task" }
+        { "title": "specific actionable task name", "description": "1-2 clear sentences explaining the task deliverables.", "task_type": "Generic Task" }
       ]
     }
   ],
@@ -959,9 +1054,10 @@ ${userMessage}
                         additionalProperties: false,
                         properties: {
                           title: { type: "string" },
+                          description: { type: "string" },
                           task_type: { type: "string" },
                         },
-                        required: ["title", "task_type"],
+                        required: ["title", "description", "task_type"],
                       },
                     },
                   },
@@ -1389,6 +1485,299 @@ Then based on the task_type, add the appropriate bonus section as specified.`;
       if (!res.ok) throw new Error(data?.error?.message || "OpenAI request failed.");
       const guide = extractTextFromResponse(data);
       return NextResponse.json({ guide });
+    }
+
+    if (step === "task_generate") {
+      const safeToday = String(today || new Date().toISOString().slice(0, 10)).trim();
+      const milestoneTitle = String(body?.milestoneTitle || "").trim();
+      const userPrompt = String(body?.userPrompt || "").trim();
+
+      const prompt = `Return ONLY valid JSON with this shape:
+{
+  "title": "Actionable marketing task title",
+  "description": "Clear 2-4 sentence description with deliverables and acceptance criteria.",
+  "taskType": "Generic Task",
+  "priority": "Medium",
+  "suggested_due_date": "YYYY-MM-DD",
+  "due_reason": "One short sentence explaining the recommended due date",
+  "channelTags": ["LinkedIn"]
+}
+
+Today's date: ${safeToday}
+Campaign context:
+- Company: ${company}
+- Campaign Goal / Service: ${campaign}
+- Website: ${website}
+- Description: ${description}
+- Parent Milestone: ${milestoneTitle || "(none / direct campaign task)"}
+- User task focus/request: ${userPrompt || "Create a high-impact next task tailored to this campaign and milestone."}
+
+Rules:
+- taskType MUST be one of: Generic Task, LinkedIn Post, Social Media Post, Blog Post, Marketing Video, Cold Email Campaign, Company Research, Email Newsletter, Campaign Analysis, Sales Coordination.
+- priority MUST be one of: Low, Medium, High, Urgent.
+- suggested_due_date must be >= ${safeToday} (YYYY-MM-DD).
+- channelTags: 1 to 3 relevant short marketing channel tags (e.g., LinkedIn, Email, Website, CRM, Video).`;
+
+      const raw = await callOpenAI({
+        apiKey,
+        prompt,
+        schema: {
+          name: "task_generate_payload",
+          schema: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              title: { type: "string" },
+              description: { type: "string" },
+              taskType: { type: "string" },
+              priority: { type: "string" },
+              suggested_due_date: { type: "string" },
+              due_reason: { type: "string" },
+              channelTags: {
+                type: "array",
+                minItems: 1,
+                maxItems: 4,
+                items: { type: "string" },
+              },
+            },
+            required: ["title", "description", "taskType", "priority", "suggested_due_date", "due_reason", "channelTags"],
+          },
+        },
+      });
+
+      const parsed = extractJson(raw);
+      if (!parsed?.title) throw new Error("Model returned invalid task generation format.");
+      return NextResponse.json(parsed);
+    }
+
+    if (step === "milestone_chat") {
+      const safeToday = String(today || new Date().toISOString().slice(0, 10)).trim();
+      const userMessage = String(body?.userMessage || "").trim();
+      const forceGenerate = Boolean(body?.forceGenerate);
+      const preferMultiple = Boolean(body?.preferMultiple);
+      const chatHistory = Array.isArray(body?.chatHistory) ? body.chatHistory : [];
+      const currentDraft = body?.currentDraft || [];
+
+      if (!userMessage && !forceGenerate) {
+        return NextResponse.json({ error: "Please enter a message." }, { status: 400 });
+      }
+
+      const transcript = chatHistory
+        .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
+        .slice(-20)
+        .map((m) => `${m.role.toUpperCase()}: ${m.content}`)
+        .join("\n");
+
+      const prompt = `You are an AI Milestone Planning Copilot inside a New Milestone dialog. Users talk with you to discuss, plan, create, or refine ONE or MULTIPLE campaign milestones and their tasks.
+
+Return ONLY valid JSON:
+{
+  "reply": "Clear, conversational reply (1-4 sentences) addressing the user's message and summarizing how many milestones & tasks were created/updated, or asking 1 brief clarifying question if they are just brainstorming.",
+  "updateForm": true,
+  "milestones": [
+    {
+      "title": "...",
+      "start_date": "YYYY-MM-DD",
+      "end_date": "YYYY-MM-DD",
+      "description": "...",
+      "tasks": [
+        { "title": "...", "description": "1-2 clear sentences explaining the task scope & deliverables.", "taskType": "Generic Task", "priority": "Medium" }
+      ]
+    }
+  ]
+}
+
+Today's date: ${safeToday}
+Campaign context:
+- Company: ${company}
+- Campaign Goal / Service: ${campaign}
+- Website: ${website}
+- Description: ${description}
+- UI Mode Hint: ${preferMultiple ? "User selected Multiple Milestones mode — create 2-6 sequential milestones unless they ask for an exact count." : "Single or multiple based on user request."}
+
+Current milestones draft:
+${JSON.stringify(currentDraft)}
+
+Conversation so far:
+${transcript || "(new conversation)"}
+
+Latest user message: ${userMessage || (preferMultiple ? "Generate 3 sequential campaign milestones with tasks based on our conversation and campaign." : "Generate the best milestone(s) and initial tasks based on our conversation and campaign.")}
+Force form generation now: ${forceGenerate}
+
+Rules:
+- If the user is purely asking an open-ended advice question without requesting/specifying milestone(s) yet AND Force form generation is false, set "updateForm": false and still populate "milestones" with at least 1 safe object.
+- Whenever the user asks for multiple milestones (e.g. "2 milestones", "3 phases", "multiple milestones", "roadmap", OR UI Mode Hint is Multiple) create 2-8 sequential milestones with non-overlapping dates (>= ${safeToday}), each having 3-6 actionable tasks!
+- Otherwise create 1 focused milestone with 4-6 actionable tasks.
+- Whenever the user describes milestone idea(s), gives constraints/dates/channels, says "create it", "yes", "sounds good", asks for edits/additions, OR Force form generation is true: set "updateForm": true and return the complete updated "milestones" array strictly matching the conversation.
+- Every task MUST include a concrete, specific 1-2 sentence "description" explaining what to execute and deliver.
+- Each taskType MUST be one of: Generic Task, LinkedIn Post, Social Media Post, Blog Post, Marketing Video, Cold Email Campaign, Company Research, Email Newsletter, Campaign Analysis, Sales Coordination.
+- Each priority MUST be one of: Low, Medium, High, Urgent.`;
+
+      const raw = await callOpenAI({
+        apiKey,
+        prompt,
+        schema: {
+          name: "milestone_chat_multi_payload",
+          schema: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              reply: { type: "string" },
+              updateForm: { type: "boolean" },
+              milestones: {
+                type: "array",
+                minItems: 1,
+                maxItems: 8,
+                items: {
+                  type: "object",
+                  additionalProperties: false,
+                  properties: {
+                    title: { type: "string" },
+                    start_date: { type: "string" },
+                    end_date: { type: "string" },
+                    description: { type: "string" },
+                    tasks: {
+                      type: "array",
+                      minItems: 0,
+                      maxItems: 8,
+                      items: {
+                        type: "object",
+                        additionalProperties: false,
+                        properties: {
+                          title: { type: "string" },
+                          description: { type: "string" },
+                          taskType: { type: "string" },
+                          priority: { type: "string" },
+                        },
+                        required: ["title", "description", "taskType", "priority"],
+                      },
+                    },
+                  },
+                  required: ["title", "start_date", "end_date", "description", "tasks"],
+                },
+              },
+            },
+            required: ["reply", "updateForm", "milestones"],
+          },
+        },
+      });
+      const parsed = extractJson(raw);
+      if (!parsed?.reply || !Array.isArray(parsed?.milestones)) {
+        throw new Error("Model returned invalid milestone chat format.");
+      }
+      return NextResponse.json(parsed);
+    }
+
+    if (step === "task_chat") {
+      const safeToday = String(today || new Date().toISOString().slice(0, 10)).trim();
+      const milestoneTitle = String(body?.milestoneTitle || "").trim();
+      const userMessage = String(body?.userMessage || "").trim();
+      const forceGenerate = Boolean(body?.forceGenerate);
+      const preferMultiple = Boolean(body?.preferMultiple);
+      const chatHistory = Array.isArray(body?.chatHistory) ? body.chatHistory : [];
+      const currentDraft = body?.currentDraft || [];
+
+      if (!userMessage && !forceGenerate) {
+        return NextResponse.json({ error: "Please enter a message." }, { status: 400 });
+      }
+
+      const transcript = chatHistory
+        .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
+        .slice(-20)
+        .map((m) => `${m.role.toUpperCase()}: ${m.content}`)
+        .join("\n");
+
+      const prompt = `You are an AI Task Planning Copilot inside a New Task dialog. Users talk with you to brainstorm, scope, create, or refine ONE or MULTIPLE marketing tasks.
+
+Return ONLY valid JSON:
+{
+  "reply": "Clear, conversational reply (1-4 sentences) responding to the user and summarizing the task(s) created or updated.",
+  "updateForm": true,
+  "tasks": [
+    {
+      "title": "...",
+      "description": "...",
+      "taskType": "Generic Task",
+      "priority": "Medium",
+      "suggested_due_date": "YYYY-MM-DD",
+      "due_reason": "Short reason for suggested due date",
+      "channelTags": ["LinkedIn"]
+    }
+  ]
+}
+
+Today's date: ${safeToday}
+Campaign context:
+- Company: ${company}
+- Campaign Goal / Service: ${campaign}
+- Website: ${website}
+- Description: ${description}
+- Parent Milestone: ${milestoneTitle || "(direct campaign task)"}
+- UI Mode Hint: ${preferMultiple ? "User selected Multiple Tasks mode — create 3-6 distinct, actionable tasks unless they ask for an exact count." : "Single or multiple based on user request."}
+
+Current task form draft:
+${JSON.stringify(currentDraft)}
+
+Conversation so far:
+${transcript || "(new conversation)"}
+
+Latest user message: ${userMessage || (preferMultiple ? "Create 4 high-impact marketing tasks based on our conversation and campaign." : "Create the best next task(s) based on our conversation and campaign.")}
+Force form generation now: ${forceGenerate}
+
+Rules:
+- If the user is only asking an exploratory question without choosing task direction yet AND Force form generation is false, set "updateForm": false and still populate "tasks" with at least 1 safe item.
+- Whenever the user asks for multiple tasks (e.g. "3 tasks", "4 tasks", "multiple tasks", "batch of tasks", "for both LinkedIn and email", OR UI Mode Hint is Multiple), return 2-10 distinct tasks!
+- Otherwise return 1 focused task.
+- Whenever the user describes task(s), picks an option, gives priority/channel/deadline feedback, asks to add/modify tasks, OR Force form generation is true: set "updateForm": true and return the complete updated "tasks" array accordingly!
+- taskType MUST be one of: Generic Task, LinkedIn Post, Social Media Post, Blog Post, Marketing Video, Cold Email Campaign, Company Research, Email Newsletter, Campaign Analysis, Sales Coordination.
+- priority MUST be one of: Low, Medium, High, Urgent.
+- suggested_due_date must be >= ${safeToday} (YYYY-MM-DD).`;
+
+      const raw = await callOpenAI({
+        apiKey,
+        prompt,
+        schema: {
+          name: "task_chat_multi_payload",
+          schema: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              reply: { type: "string" },
+              updateForm: { type: "boolean" },
+              tasks: {
+                type: "array",
+                minItems: 1,
+                maxItems: 10,
+                items: {
+                  type: "object",
+                  additionalProperties: false,
+                  properties: {
+                    title: { type: "string" },
+                    description: { type: "string" },
+                    taskType: { type: "string" },
+                    priority: { type: "string" },
+                    suggested_due_date: { type: "string" },
+                    due_reason: { type: "string" },
+                    channelTags: {
+                      type: "array",
+                      minItems: 0,
+                      maxItems: 4,
+                      items: { type: "string" },
+                    },
+                  },
+                  required: ["title", "description", "taskType", "priority", "suggested_due_date", "due_reason", "channelTags"],
+                },
+              },
+            },
+            required: ["reply", "updateForm", "tasks"],
+          },
+        },
+      });
+      const parsed = extractJson(raw);
+      if (!parsed?.reply || !Array.isArray(parsed?.tasks)) {
+        throw new Error("Model returned invalid task chat format.");
+      }
+      return NextResponse.json(parsed);
     }
 
     if (step === "suggestions") {

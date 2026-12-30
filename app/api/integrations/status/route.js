@@ -14,7 +14,7 @@ export async function GET() {
     try {
       const { data, error } = await supabase
         .from("connected_accounts")
-        .select("provider, connected, email_address, display_name")
+        .select("provider, connected, email_address, display_name, connected_at")
         .eq("user_id", session.id);
       
       if (!error && data) {
@@ -55,9 +55,33 @@ export async function GET() {
           connected: !!conn,
           displayName: conn?.display_name || "",
           emailAddress: conn?.email_address || "",
+          connectedAt: conn?.connected_at || null,
         };
       }
     });
+
+    // Compatibility fallback if LinkedIn was connected via legacy /api/linkedin/connect
+    if (!connections.linkedin.connected) {
+      try {
+        const { data: userLi } = await supabase
+          .from("users")
+          .select("linkedin_access_token, linkedin_member_urn, linkedin_token_expires_at")
+          .eq("id", session.id)
+          .maybeSingle();
+        const expiresAt = userLi?.linkedin_token_expires_at ? new Date(userLi.linkedin_token_expires_at).getTime() : 0;
+        const notExpired = !expiresAt || Date.now() < expiresAt;
+        if (userLi?.linkedin_access_token && userLi?.linkedin_member_urn && notExpired) {
+          connections.linkedin = {
+            connected: true,
+            displayName: userLi.linkedin_member_urn,
+            emailAddress: "",
+            connectedAt: null,
+          };
+        }
+      } catch (e) {
+        console.warn("Legacy LinkedIn status check failed:", e);
+      }
+    }
 
     const configured = {
       linkedin: !!(process.env.LINKEDIN_CLIENT_ID && process.env.LINKEDIN_CLIENT_SECRET),

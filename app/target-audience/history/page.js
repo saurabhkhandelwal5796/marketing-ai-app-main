@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { downloadCsvFile } from "../../../lib/objectUtils";
+import { ConfirmDialog, ExportButton, SelectionActionBar } from "../../../components/salesforce/ObjectPrimitives";
 import {
   Calendar,
   Search,
@@ -26,6 +28,9 @@ export default function TargetAudienceHistoryPage() {
   
   // Storage State
   const [history, setHistory] = useState([]);
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [confirmBulkDeleteOpen, setConfirmBulkDeleteOpen] = useState(false);
+  const selectAllRef = useRef(null);
   
   // Search, Filters & Pagination State
   const [searchQuery, setSearchQuery] = useState("");
@@ -100,6 +105,7 @@ export default function TargetAudienceHistoryPage() {
     if (selectedSession && selectedSession.id === sessionId) {
       setSelectedSession(null);
     }
+    setSelectedIds((prev) => prev.filter((id) => id !== sessionId));
   };
 
   // Toggle Sorting
@@ -117,13 +123,6 @@ export default function TargetAudienceHistoryPage() {
   const openSession = (sessionId) => {
     router.push(`/target-audience?session=${sessionId}`);
   };
-
-  // Analytics Calcs
-  const totalSessions = history.length;
-  const totalCompanies = history.reduce((acc, s) => acc + (s.results?.companies?.length || 0), 0);
-  const totalEmployees = history.reduce((acc, s) => acc + (s.results?.employees?.length || 0), 0);
-  const totalExports = history.reduce((acc, s) => acc + (s.exportCount || 0), 0);
-  const totalFavorites = history.filter(s => s.favorite).length;
 
   // Filter history
   const filteredHistory = history.filter(s => {
@@ -170,6 +169,71 @@ export default function TargetAudienceHistoryPage() {
   const totalPages = Math.ceil(sortedHistory.length / itemsPerPage) || 1;
   const paginatedHistory = sortedHistory.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
 
+  const existingIds = new Set(history.map((s) => s.id));
+  const activeSelectedIds = selectedIds.filter((id) => existingIds.has(id));
+  const visibleIds = paginatedHistory.map((s) => s.id).filter(Boolean);
+  const allSelected = visibleIds.length > 0 && visibleIds.every((id) => activeSelectedIds.includes(id));
+  const someSelected = visibleIds.some((id) => activeSelectedIds.includes(id)) && !allSelected;
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someSelected;
+    }
+  }, [someSelected]);
+
+  const toggleSelect = (id) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleSelectAll = () => {
+    if (allSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !visibleIds.includes(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
+    }
+  };
+
+  const confirmBulkDelete = () => {
+    if (!activeSelectedIds.length) return;
+    const selectedSet = new Set(activeSelectedIds);
+    const updated = history.filter((s) => !selectedSet.has(s.id));
+    saveHistoryToStore(updated);
+    try {
+      const currentActive = localStorage.getItem("target_audience_current_session_id");
+      if (currentActive && selectedSet.has(currentActive)) {
+        localStorage.removeItem("target_audience_current_session_id");
+        localStorage.removeItem("target_audience_chat_messages");
+        localStorage.removeItem("target_audience_companies");
+        localStorage.removeItem("target_audience_employees");
+        localStorage.removeItem("target_audience_batches_count");
+      }
+    } catch {}
+    if (selectedSession && selectedSet.has(selectedSession.id)) {
+      setSelectedSession(null);
+    }
+    setSelectedIds([]);
+    setConfirmBulkDeleteOpen(false);
+  };
+
+  const handleExportHistory = () => {
+    const source = activeSelectedIds.length
+      ? sortedHistory.filter((s) => activeSelectedIds.includes(s.id))
+      : sortedHistory;
+    if (!source.length) return;
+    downloadCsvFile({
+      filename: `target-audience-history-${new Date().toISOString().slice(0, 10)}.csv`,
+      headers: ["Date", "Session Name", "Prompt", "Companies", "Employees", "Exported"],
+      rows: source.map((sess) => [
+        sess.createdAt ? new Date(sess.createdAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "-",
+        sess.sessionName || "",
+        sess.prompt || "",
+        sess.results?.companies?.length || 0,
+        sess.results?.employees?.length || 0,
+        sess.exported === "Yes" ? "Yes" : "No",
+      ]),
+    });
+  };
+
   const handlePrevPage = () => {
     if (currentPage > 1) setCurrentPage(prev => prev - 1);
   };
@@ -179,59 +243,37 @@ export default function TargetAudienceHistoryPage() {
   };
 
   return (
-    <main className="min-h-screen bg-slate-50 p-6">
-      <div className="mx-auto max-w-5xl space-y-6">
+    <main className="min-h-full bg-[#f3f3f3] p-2.5 sm:p-3">
+      <div className="w-full space-y-2.5">
         
         {/* Header */}
-        <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h1 className="text-xl font-semibold text-slate-900">Target Audience History</h1>
-            <p className="text-sm text-slate-500">
-              Manage previous audience search criteria, favorited prompts, and AI chat sessions.
-            </p>
-          </div>
-          <Link
-            href="/target-audience"
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 self-start sm:self-center"
-          >
-            <Sparkles size={14} /> New Generation
-          </Link>
-        </section>
-
-        {/* Analytics Summary */}
-        <section className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm text-center">
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Total Sessions</p>
-            <p className="mt-1.5 text-2xl font-bold text-slate-900">{totalSessions}</p>
-          </div>
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm text-center">
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Companies</p>
-            <p className="mt-1.5 text-2xl font-bold text-slate-900">{totalCompanies}</p>
-          </div>
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm text-center">
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Employees</p>
-            <p className="mt-1.5 text-2xl font-bold text-slate-900">{totalEmployees}</p>
-          </div>
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm text-center">
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">CSV Exports</p>
-            <p className="mt-1.5 text-2xl font-bold text-slate-900">{totalExports}</p>
-          </div>
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm text-center col-span-2 sm:col-span-1">
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Favorites</p>
-            <p className="mt-1.5 text-2xl font-bold text-amber-500">{totalFavorites}</p>
+        <section className="flex flex-col justify-between gap-2 rounded-lg border border-[#dddbda] bg-white px-3 py-2 shadow-2xs sm:flex-row sm:items-center">
+          <h1 className="text-sm font-bold text-[#032d60]">Target Audience History</h1>
+          <div className="flex flex-wrap items-center gap-1.5 self-start sm:self-center">
+            <ExportButton
+              onClick={handleExportHistory}
+              disabled={sortedHistory.length === 0}
+              label={activeSelectedIds.length ? `Export (${activeSelectedIds.length})` : "Export"}
+            />
+            <Link
+              href="/target-audience"
+              className="inline-flex h-8 items-center rounded-full bg-[#0176d3] px-3.5 text-xs font-semibold text-white transition hover:bg-[#014486]"
+            >
+              New
+            </Link>
           </div>
         </section>
 
         {/* Filter Controls & Search */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm flex flex-col md:flex-row gap-4 items-center justify-between">
+        <section className="flex flex-col items-center justify-between gap-3 rounded-lg border border-[#dddbda] bg-white px-3.5 py-2.5 shadow-2xs md:flex-row">
           {/* Tabs */}
-          <div className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 p-1 w-full md:w-auto">
+          <div className="inline-flex w-full items-center gap-1 rounded-md border border-[#dddbda] bg-[#f3f3f3] p-0.5 md:w-auto">
             <button
               type="button"
               onClick={() => { setFilterTab("all"); setCurrentPage(1); }}
               className={cx(
-                "rounded-full px-4 py-1.5 text-xs font-semibold transition flex-1 md:flex-initial text-center",
-                filterTab === "all" ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"
+                "flex-1 rounded px-3 py-1 text-center text-xs font-semibold transition md:flex-initial",
+                filterTab === "all" ? "bg-white text-[#0176d3] shadow-2xs" : "text-[#706e6b] hover:text-[#181818]"
               )}
             >
               All Sessions
@@ -240,68 +282,78 @@ export default function TargetAudienceHistoryPage() {
               type="button"
               onClick={() => { setFilterTab("favorites"); setCurrentPage(1); }}
               className={cx(
-                "rounded-full px-4 py-1.5 text-xs font-semibold transition flex-1 md:flex-initial text-center flex items-center justify-center gap-1",
-                filterTab === "favorites" ? "bg-amber-500 text-white" : "text-slate-600 hover:bg-slate-100"
+                "flex flex-1 items-center justify-center gap-1 rounded px-3 py-1 text-center text-xs font-semibold transition md:flex-initial",
+                filterTab === "favorites" ? "bg-white text-amber-600 shadow-2xs" : "text-[#706e6b] hover:text-[#181818]"
               )}
             >
-              <Star size={12} className={filterTab === "favorites" ? "fill-white" : "text-amber-500"} /> Favorites
+              <Star size={12} className={filterTab === "favorites" ? "fill-amber-500 text-amber-500" : "text-amber-500"} /> Favorites
             </button>
           </div>
 
           {/* Search Box */}
           <div className="relative w-full md:max-w-sm">
-            <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+            <Search className="absolute left-2.5 top-2 h-4 w-4 text-[#706e6b]" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => { setSearchQuery(e.target.value); setCurrentPage(1); }}
               placeholder="Search by prompt, name, date, or industry..."
-              className="w-full rounded-xl border border-slate-300 bg-white pl-9 pr-4 py-2 text-xs text-slate-900 outline-none transition focus:border-slate-500"
+              className="h-8 w-full rounded-md border border-[#dddbda] bg-white pl-8 pr-3 text-xs text-[#181818] outline-none transition focus:border-[#0176d3]"
             />
           </div>
         </section>
 
         {/* History Table Card */}
-        <section className="rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+        <section className="overflow-hidden rounded-lg border border-[#dddbda] bg-white shadow-2xs">
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[700px] border-collapse text-left text-sm">
-              <thead className="border-b border-slate-200 bg-slate-50/70 text-xs font-bold uppercase tracking-wider text-slate-500">
+            <table className="salesforce-table w-full min-w-[700px] border-collapse text-left text-xs">
+              <thead>
                 <tr>
-                  <th className="px-5 py-3">
+                  <th className="w-10 text-center">
+                    <input
+                      ref={selectAllRef}
+                      type="checkbox"
+                      checked={allSelected}
+                      onChange={toggleSelectAll}
+                      aria-label="Select all sessions"
+                      className="h-3.5 w-3.5 cursor-pointer accent-[#0176d3]"
+                    />
+                  </th>
+                  <th>
                     <button
                       type="button"
                       onClick={() => requestSort("createdAt")}
-                      className="flex items-center gap-1 font-bold text-slate-500 hover:text-slate-800"
+                      className="flex items-center gap-1 font-bold text-[#706e6b] hover:text-[#181818]"
                     >
                       Date <ArrowUpDown size={12} />
                     </button>
                   </th>
-                  <th className="px-5 py-3">
+                  <th>
                     <button
                       type="button"
                       onClick={() => requestSort("sessionName")}
-                      className="flex items-center gap-1 font-bold text-slate-500 hover:text-slate-800"
+                      className="flex items-center gap-1 font-bold text-[#706e6b] hover:text-[#181818]"
                     >
                       Session Name <ArrowUpDown size={12} />
                     </button>
                   </th>
-                  <th className="px-5 py-3">
+                  <th>
                     <button
                       type="button"
                       onClick={() => requestSort("results")}
-                      className="flex items-center gap-1 font-bold text-slate-500 hover:text-slate-800"
+                      className="flex items-center gap-1 font-bold text-[#706e6b] hover:text-[#181818]"
                     >
                       Results <ArrowUpDown size={12} />
                     </button>
                   </th>
-                  <th className="px-5 py-3">Exported</th>
-                  <th className="px-5 py-3 text-right">Actions</th>
+                  <th>Exported</th>
+                  <th className="text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
+              <tbody>
                 {paginatedHistory.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="px-5 py-12 text-center text-slate-500 font-medium">
+                    <td colSpan={6} className="px-4 py-8 text-center text-xs font-medium text-[#706e6b]">
                       No historical sessions match your criteria.
                     </td>
                   </tr>
@@ -313,70 +365,86 @@ export default function TargetAudienceHistoryPage() {
                       month: "short",
                       day: "numeric"
                     });
+                    const isSelected = selectedIds.includes(sess.id);
                     
                     return (
                       <tr
                         key={sess.id}
-                        onClick={() => setSelectedSession(sess)}
-                        className="group hover:bg-slate-50/50 cursor-pointer transition-colors"
+                        className={`group ${isSelected ? "bg-[#eef4ff]/60" : ""}`}
                       >
-                        <td className="whitespace-nowrap px-5 py-3.5 font-medium text-slate-500 flex items-center gap-2">
-                          <Calendar size={14} className="text-slate-400" /> {dateFormatted}
+                        <td className="w-10 text-center">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSelect(sess.id)}
+                            aria-label={`Select session ${sess.sessionName || ""}`}
+                            className="h-3.5 w-3.5 cursor-pointer accent-[#0176d3]"
+                          />
                         </td>
-                        <td className="px-5 py-3.5 font-semibold text-slate-900">
-                          <div className="max-w-[200px] truncate" title={sess.sessionName}>
+                        <td className="whitespace-nowrap font-medium text-[#706e6b]">
+                          <span className="inline-flex items-center gap-1.5">
+                            <Calendar size={13} className="text-[#706e6b]" /> {dateFormatted}
+                          </span>
+                        </td>
+                        <td className="font-semibold text-[#0176d3]">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedSession(sess)}
+                            className="block max-w-[260px] cursor-pointer truncate text-left font-semibold text-[#0176d3] hover:underline"
+                            title={sess.sessionName}
+                          >
                             {sess.sessionName}
-                          </div>
-                          <div className="max-w-[200px] truncate text-[10px] text-slate-400 font-normal mt-0.5" title={sess.prompt}>
+                          </button>
+                          <div className="max-w-[260px] truncate text-[10px] font-normal text-[#706e6b]" title={sess.prompt}>
                             {sess.prompt}
                           </div>
                         </td>
-                        <td className="px-5 py-3.5 font-medium text-slate-700">
-                          <div className="flex items-center gap-2">
-                            <span className="inline-flex items-center gap-1 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">
+                        <td className="font-medium text-[#181818]">
+                          <div className="flex items-center gap-1.5">
+                            <span className="inline-flex items-center gap-1 rounded bg-[#eef4ff] px-1.5 py-0.5 text-[10px] font-bold text-[#0176d3]">
                               <Building2 size={10} /> {companiesCount} Co
                             </span>
                             {employeesCount > 0 && (
-                              <span className="inline-flex items-center gap-1 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
+                              <span className="inline-flex items-center gap-1 rounded bg-[#f3f3f3] px-1.5 py-0.5 text-[10px] font-bold text-[#032d60]">
                                 <UserCheck size={10} /> {employeesCount} Emp
                               </span>
                             )}
                           </div>
                         </td>
-                        <td className="px-5 py-3.5">
+                        <td>
                           {sess.exported === "Yes" ? (
-                            <span className="inline-flex items-center gap-1.5 text-emerald-600 font-semibold leading-normal">
-                              ✓ Yes <span className="text-[10px] bg-emerald-50 px-1 rounded font-bold">x{sess.exportCount || 1}</span>
+                            <span className="inline-flex items-center gap-1 font-semibold text-[#2e844a]">
+                              ✓ Yes <span className="rounded bg-[#e6f4ea] px-1 text-[10px] font-bold">x{sess.exportCount || 1}</span>
                             </span>
                           ) : (
-                            <span className="text-slate-400">No</span>
+                            <span className="text-[#706e6b]">No</span>
                           )}
                         </td>
-                        <td className="px-5 py-3.5 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                          <div className="flex items-center justify-end gap-1.5">
+                        <td className="whitespace-nowrap text-right" onClick={(e) => e.stopPropagation()}>
+                          <div className="flex items-center justify-end gap-1">
                             <button
                               type="button"
                               onClick={(e) => toggleFavorite(sess.id, e)}
-                              className="rounded-lg p-1.5 border border-slate-200 text-slate-400 hover:text-amber-500 hover:bg-slate-100 transition"
+                              className="rounded border border-[#dddbda] bg-white p-1 text-[#706e6b] transition hover:bg-[#f3f3f3] hover:text-amber-500"
                               title={sess.favorite ? "Unfavorite" : "Favorite"}
                             >
-                              <Star size={14} className={cx(sess.favorite ? "fill-amber-500 text-amber-500" : "")} />
+                              <Star size={13} className={cx(sess.favorite ? "fill-amber-500 text-amber-500" : "")} />
                             </button>
                             <button
                               type="button"
                               onClick={() => openSession(sess.id)}
-                              className="rounded-lg p-1.5 border border-slate-200 text-blue-600 hover:bg-blue-50 transition"
+                              className="rounded border border-[#dddbda] bg-white p-1 text-[#0176d3] transition hover:bg-[#eef4ff]"
                               title="Resume Session"
                             >
-                              <Play size={14} fill="currentColor" />
+                              <Play size={13} fill="currentColor" />
                             </button>
                             <button
                               type="button"
                               onClick={(e) => deleteSession(sess.id, e)}
-                              className="rounded-lg p-1.5 border border-slate-200 text-slate-400 hover:text-red-500 hover:bg-red-50 transition"
+                              className="rounded border border-[#dddbda] bg-white p-1 text-[#706e6b] transition hover:bg-red-50 hover:text-[#c23934]"
                               title="Delete Session"
                             >
-                              <Trash2 size={14} />
+                              <Trash2 size={13} />
                             </button>
                           </div>
                         </td>
@@ -390,26 +458,26 @@ export default function TargetAudienceHistoryPage() {
 
           {/* Pagination Controls */}
           {totalPages > 1 && (
-            <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50/50 px-5 py-3.5">
-              <span className="text-xs text-slate-500 font-semibold">
-                Page <span className="text-slate-800 font-bold">{currentPage}</span> of <span className="text-slate-800 font-bold">{totalPages}</span>
+            <div className="flex items-center justify-between border-t border-[#dddbda] bg-[#fafaf9] px-4 py-2.5">
+              <span className="text-xs font-semibold text-[#706e6b]">
+                Page <span className="font-bold text-[#181818]">{currentPage}</span> of <span className="font-bold text-[#181818]">{totalPages}</span>
               </span>
               <div className="flex gap-2">
                 <button
                   type="button"
                   disabled={currentPage === 1}
                   onClick={handlePrevPage}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:bg-slate-50 disabled:text-slate-400 disabled:cursor-not-allowed transition"
+                  className="inline-flex items-center gap-1 rounded-md border border-[#dddbda] bg-white px-2.5 py-1 text-xs font-semibold text-[#181818] transition hover:bg-[#f3f3f3] disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  <ChevronLeft size={14} /> Previous
+                  <ChevronLeft size={13} /> Previous
                 </button>
                 <button
                   type="button"
                   disabled={currentPage === totalPages}
                   onClick={handleNextPage}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:bg-slate-50 disabled:text-slate-400 disabled:cursor-not-allowed transition"
+                  className="inline-flex items-center gap-1 rounded-md border border-[#dddbda] bg-white px-2.5 py-1 text-xs font-semibold text-[#181818] transition hover:bg-[#f3f3f3] disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  Next <ChevronRight size={14} />
+                  Next <ChevronRight size={13} />
                 </button>
               </div>
             </div>
@@ -420,22 +488,22 @@ export default function TargetAudienceHistoryPage() {
       {/* Details Side Drawer Panel */}
       {selectedSession && (
         <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/40 backdrop-blur-xs">
-          <div className="w-full max-w-lg bg-white h-screen shadow-2xl flex flex-col justify-between">
+          <div className="flex h-screen w-full max-w-lg flex-col justify-between border-l border-[#dddbda] bg-white shadow-2xl">
             {/* Header */}
-            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 bg-slate-50/80">
+            <div className="flex items-center justify-between border-b border-[#dddbda] bg-[#fafaf9] px-4 py-3">
               <div className="min-w-0">
-                <h3 className="text-sm font-bold text-slate-900 truncate" title={selectedSession.sessionName}>
+                <h3 className="truncate text-sm font-bold text-[#032d60]" title={selectedSession.sessionName}>
                   {selectedSession.sessionName}
                 </h3>
-                <p className="text-[10px] text-slate-500 font-semibold uppercase mt-0.5 flex items-center gap-1">
-                  📅 {new Date(selectedSession.createdAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
+                <p className="mt-0.5 flex items-center gap-1 text-[10px] font-semibold uppercase text-[#706e6b]">
+                  {new Date(selectedSession.createdAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
                 </p>
               </div>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => toggleFavorite(selectedSession.id)}
-                  className="rounded-lg p-1.5 border border-slate-200 text-slate-400 hover:text-amber-500 hover:bg-slate-100 transition"
+                  className="rounded border border-[#dddbda] bg-white p-1.5 text-[#706e6b] transition hover:bg-[#f3f3f3] hover:text-amber-500"
                   title="Favorite"
                 >
                   <Star size={14} className={cx(selectedSession.favorite ? "fill-amber-500 text-amber-500" : "")} />
@@ -443,7 +511,7 @@ export default function TargetAudienceHistoryPage() {
                 <button
                   type="button"
                   onClick={() => deleteSession(selectedSession.id)}
-                  className="rounded-lg p-1.5 border border-slate-200 text-slate-400 hover:text-red-500 hover:bg-red-50 transition"
+                  className="rounded border border-[#dddbda] bg-white p-1.5 text-[#706e6b] transition hover:bg-red-50 hover:text-[#c23934]"
                   title="Delete"
                 >
                   <Trash2 size={14} />
@@ -451,7 +519,7 @@ export default function TargetAudienceHistoryPage() {
                 <button
                   type="button"
                   onClick={() => setSelectedSession(null)}
-                  className="rounded-lg p-1.5 border border-slate-200 text-slate-500 hover:bg-slate-100 transition ml-2"
+                  className="ml-1 rounded border border-[#dddbda] bg-white p-1.5 text-[#706e6b] transition hover:bg-[#f3f3f3]"
                 >
                   <X size={14} />
                 </button>
@@ -459,29 +527,29 @@ export default function TargetAudienceHistoryPage() {
             </div>
 
             {/* Content Drawer Scrollable */}
-            <div className="flex-1 overflow-y-auto p-6 space-y-4">
+            <div className="flex-1 space-y-3 overflow-y-auto p-4">
               <div>
-                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">Initial Prompt</p>
-                <div className="rounded-xl bg-slate-50 p-3.5 border border-slate-200 text-xs text-slate-800 leading-relaxed font-semibold">
+                <p className="mb-1 text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">Initial Prompt</p>
+                <div className="rounded-md border border-[#dddbda] bg-[#fafaf9] p-3 text-xs font-medium leading-relaxed text-[#181818]">
                   {selectedSession.prompt}
                 </div>
               </div>
 
               <div>
-                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-2">Conversation History</p>
+                <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">Conversation History</p>
                 {selectedSession.conversation && selectedSession.conversation.length > 0 ? (
-                  <div className="space-y-3">
+                  <div className="space-y-2">
                     {selectedSession.conversation.map((msg, idx) => (
                       <div
                         key={idx}
                         className={cx(
-                          "rounded-2xl px-4 py-2.5 text-xs max-w-[85%] leading-relaxed flex flex-col",
+                          "flex max-w-[85%] flex-col rounded-lg px-3 py-2 text-xs leading-relaxed",
                           msg.role === "user"
-                            ? "bg-blue-600 text-white ml-auto rounded-tr-none"
-                            : "bg-slate-100 text-slate-800 mr-auto rounded-tl-none border border-slate-200"
+                            ? "ml-auto bg-[#0176d3] text-white"
+                            : "mr-auto border border-[#dddbda] bg-[#fafaf9] text-[#181818]"
                         )}
                       >
-                        <span className="text-[9px] font-bold uppercase tracking-widest opacity-60 mb-0.5">
+                        <span className="mb-0.5 text-[9px] font-bold uppercase tracking-wider opacity-70">
                           {msg.role === "user" ? "You" : "AI"}
                         </span>
                         <p className="whitespace-pre-line font-medium">{msg.content}</p>
@@ -489,38 +557,52 @@ export default function TargetAudienceHistoryPage() {
                     ))}
                   </div>
                 ) : (
-                  <p className="text-xs text-slate-400 italic">No chat messages in this session.</p>
+                  <p className="text-xs italic text-[#706e6b]">No chat messages in this session.</p>
                 )}
               </div>
 
               <div>
-                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">Results Overview</p>
-                <div className="grid grid-cols-2 gap-2 text-center text-xs font-semibold text-slate-800">
-                  <div className="rounded-xl border border-slate-200 p-2.5">
-                    <p className="text-[9px] font-bold text-slate-400 uppercase">Companies</p>
-                    <p className="mt-1 text-lg font-bold">{selectedSession.results?.companies?.length || 0}</p>
+                <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">Results Overview</p>
+                <div className="grid grid-cols-2 gap-2 text-center text-xs font-semibold text-[#181818]">
+                  <div className="rounded-md border border-[#dddbda] bg-[#fafaf9] p-2.5">
+                    <p className="text-[10px] font-bold uppercase text-[#706e6b]">Companies</p>
+                    <p className="mt-1 text-lg font-bold text-[#0176d3]">{selectedSession.results?.companies?.length || 0}</p>
                   </div>
-                  <div className="rounded-xl border border-slate-200 p-2.5">
-                    <p className="text-[9px] font-bold text-slate-400 uppercase">Employees</p>
-                    <p className="mt-1 text-lg font-bold">{selectedSession.results?.employees?.length || 0}</p>
+                  <div className="rounded-md border border-[#dddbda] bg-[#fafaf9] p-2.5">
+                    <p className="text-[10px] font-bold uppercase text-[#706e6b]">Employees</p>
+                    <p className="mt-1 text-lg font-bold text-[#032d60]">{selectedSession.results?.employees?.length || 0}</p>
                   </div>
                 </div>
               </div>
             </div>
 
             {/* Footer */}
-            <div className="border-t border-slate-200 p-4 bg-slate-50/80 flex gap-2">
+            <div className="flex gap-2 border-t border-[#dddbda] bg-[#fafaf9] p-3">
               <button
                 type="button"
                 onClick={() => openSession(selectedSession.id)}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 py-2.5 text-xs font-semibold text-white transition hover:bg-slate-800 shadow-sm"
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-[#0176d3] py-2 text-xs font-semibold text-white transition hover:bg-[#014486]"
               >
-                <Play size={14} fill="currentColor" /> Resume Conversation
+                <Play size={13} fill="currentColor" /> Resume Conversation
               </button>
             </div>
           </div>
         </div>
       )}
+
+      <SelectionActionBar
+        count={activeSelectedIds.length}
+        onDeleteSelected={() => setConfirmBulkDeleteOpen(true)}
+      />
+
+      <ConfirmDialog
+        open={confirmBulkDeleteOpen}
+        title="Delete Selected Sessions"
+        message={`Delete ${activeSelectedIds.length} selected session${activeSelectedIds.length === 1 ? "" : "s"}? This action cannot be undone.`}
+        confirmLabel="Delete Selected"
+        onConfirm={confirmBulkDelete}
+        onCancel={() => setConfirmBulkDeleteOpen(false)}
+      />
     </main>
   );
 }

@@ -4,31 +4,26 @@ import { useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, ArrowUpDown, FileWarning, Plus } from "lucide-react";
 import Link from "next/link";
 
-const statusClass = {
-  active: "bg-emerald-50 text-emerald-700 ring-emerald-500/20",
-  completed: "bg-blue-50 text-blue-700 ring-blue-500/20",
-  cancelled: "bg-red-50 text-red-700 ring-red-500/20",
-  draft: "bg-amber-50 text-amber-700 ring-amber-500/20",
-};
-
 function SortableHeader({ label, sortKey, currentSort, sortDir, onSort, align = "left" }) {
   const isActive = currentSort === sortKey;
   const isAsc = isActive && sortDir === "asc";
   const isDesc = isActive && sortDir === "desc";
 
   return (
-    <th 
-      className={`sticky top-0 z-10 bg-slate-50 px-5 py-3 text-[10px] font-bold uppercase tracking-wider text-slate-500 cursor-pointer group hover:bg-slate-100 transition-colors select-none border-b border-slate-200 dark:bg-slate-800 dark:border-slate-700 ${align === "center" ? "text-center" : align === "right" ? "text-right" : "text-left"}`}
+    <th
+      className={`sticky top-0 z-10 cursor-pointer select-none border-b border-[#dddbda] bg-[#fafaf9] px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-[#5c5a58] transition-colors group hover:bg-[#f3f3f3] ${
+        align === "center" ? "text-center" : align === "right" ? "text-right" : "text-left"
+      }`}
       onClick={() => onSort(sortKey)}
     >
-      <div className={`flex items-center gap-1.5 ${align === "center" ? "justify-center" : align === "right" ? "justify-end" : "justify-start"}`}>
-        <span className={isActive ? "text-blue-600 dark:text-blue-400 font-bold" : ""}>{label}</span>
+      <div className={`flex items-center gap-1 ${align === "center" ? "justify-center" : align === "right" ? "justify-end" : "justify-start"}`}>
+        <span className={isActive ? "font-bold text-[#0176d3]" : ""}>{label}</span>
         {isAsc ? (
-          <ArrowUp size={12} className="text-blue-600 dark:text-blue-400" />
+          <ArrowUp size={12} className="text-[#0176d3]" />
         ) : isDesc ? (
-          <ArrowDown size={12} className="text-blue-600 dark:text-blue-400" />
+          <ArrowDown size={12} className="text-[#0176d3]" />
         ) : (
-          <ArrowUpDown size={12} className="text-slate-400 opacity-0 transition-opacity group-hover:opacity-100" />
+          <ArrowUpDown size={12} className="text-[#706e6b] opacity-0 transition-opacity group-hover:opacity-100" />
         )}
       </div>
     </th>
@@ -64,8 +59,9 @@ export default function CampaignTable({ rows, campaigns = [], loading }) {
 
       return {
         id: campaign.id,
+        auto_number: campaign.auto_number || "",
         campaign_name: campaign.name || "Untitled Campaign",
-        status: (campaign.status || "draft").toLowerCase(),
+        status: campaign.status || "Open",
         recipients: campaign.company || campaign.recipients || "-",
         opens: openRate,
         clicks: clickRate,
@@ -79,7 +75,15 @@ export default function CampaignTable({ rows, campaigns = [], loading }) {
     list.sort((a, b) => {
       const av = a?.[sortBy] ?? "";
       const bv = b?.[sortBy] ?? "";
-      const comp = av > bv ? 1 : av < bv ? -1 : 0;
+      if (sortBy === "created_at") {
+        const ta = Date.parse(av) || 0;
+        const tb = Date.parse(bv) || 0;
+        return sortDir === "asc" ? ta - tb : tb - ta;
+      }
+      if (typeof av === "number" && typeof bv === "number") {
+        return sortDir === "asc" ? av - bv : bv - av;
+      }
+      const comp = String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: "base" });
       return sortDir === "asc" ? comp : -comp;
     });
     return list;
@@ -94,13 +98,13 @@ export default function CampaignTable({ rows, campaigns = [], loading }) {
   };
 
   return (
-    <div className="flex w-full flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:bg-slate-800 dark:border-slate-700">
-      <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-700 p-5">
+      <div className="flex w-full flex-col overflow-hidden rounded-lg border border-[#dddbda] bg-white shadow-2xs dark:border-slate-700 dark:bg-slate-800">
+      <div className="flex items-center justify-between border-b border-[#dddbda] bg-[#fafaf9] px-3 py-2 dark:border-slate-700 dark:bg-slate-800">
         <div>
-          <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Recent Campaigns</h3>
+          <h3 className="text-xs font-bold uppercase tracking-wider text-[#032d60] dark:text-slate-300">Recent Campaigns</h3>
         </div>
         {tableRows.length > 0 && (
-          <Link href="/campaigns" className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline">
+          <Link href="/campaigns" className="text-xs font-semibold text-[#0176d3] dark:text-blue-400 hover:underline">
             View All
           </Link>
         )}
@@ -108,50 +112,70 @@ export default function CampaignTable({ rows, campaigns = [], loading }) {
 
       <div className="w-full overflow-x-auto">
         {loading ? (
-          <div className="p-5 space-y-4">
+          <div className="space-y-2.5 p-3">
             {Array.from({ length: 4 }).map((_, idx) => (
-              <div key={idx} className="h-10 animate-pulse rounded-lg bg-slate-100 dark:bg-slate-700 w-full" />
+              <div key={idx} className="h-8 animate-pulse rounded bg-slate-100 dark:bg-slate-700 w-full" />
             ))}
           </div>
         ) : sortedRows.length === 0 ? (
-          <div className="flex flex-col items-center justify-center p-12 text-center">
-            <div className="flex h-16 w-16 items-center justify-center rounded-full bg-slate-50 dark:bg-slate-700 text-slate-400 mb-4 border border-slate-100 dark:border-slate-700">
-              <FileWarning size={28} />
+          <div className="flex flex-col items-center justify-center p-6 text-center">
+            <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-full border border-[#dddbda] bg-[#fafaf9] text-[#706e6b] dark:border-slate-700 dark:bg-slate-700">
+              <FileWarning size={20} />
             </div>
-            <h4 className="text-sm font-semibold text-slate-900 dark:text-white">No campaigns found</h4>
-            <p className="mt-1 text-xs text-slate-500 max-w-[250px]">You haven&apos;t created any campaigns in this period.</p>
+            <h4 className="text-xs font-semibold text-[#181818] dark:text-white">No campaigns found</h4>
+            <p className="mt-0.5 text-[11px] text-[#706e6b]">You haven&apos;t created any campaigns in this period.</p>
             <Link 
               href="/create-post" 
-              className="btn-primary mt-5 inline-flex items-center gap-2 px-4 py-2 text-xs font-bold shadow-sm"
+              className="btn-primary mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold"
             >
-              <Plus size={14} />
+              <Plus size={13} />
               Create Campaign
             </Link>
           </div>
         ) : (
-          <table className="w-full text-left text-xs border-collapse min-w-[700px]">
+          <table className="salesforce-table w-full min-w-[700px] border-collapse text-left text-xs">
             <thead>
-              <tr className="border-b border-slate-100 dark:border-slate-700">
+              <tr>
+                <SortableHeader label="Campaign No." sortKey="auto_number" currentSort={sortBy} sortDir={sortDir} onSort={onSort} />
                 <SortableHeader label="Campaign Name" sortKey="campaign_name" currentSort={sortBy} sortDir={sortDir} onSort={onSort} />
                 <SortableHeader label="Recipients / Target" sortKey="recipients" currentSort={sortBy} sortDir={sortDir} onSort={onSort} />
                 <SortableHeader label="Open Rate" sortKey="opens" currentSort={sortBy} sortDir={sortDir} onSort={onSort} align="right" />
                 <SortableHeader label="Click Rate" sortKey="clicks" currentSort={sortBy} sortDir={sortDir} onSort={onSort} align="right" />
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
+            <tbody>
               {sortedRows.slice(0, 10).map((row) => (
-                <tr key={row.id} className="group transition-colors hover:bg-slate-50 dark:hover:bg-slate-700/30">
-                  <td className="px-5 py-4 max-w-[200px] truncate font-semibold text-slate-800 dark:text-slate-200" title={row.campaign_name}>
-                    {row.campaign_name}
+                <tr key={row.id} className="group">
+                  <td className="whitespace-nowrap">
+                    {row.auto_number ? (
+                      <Link
+                        href={`/campaigns/${row.id}`}
+                        className="inline-block rounded bg-[#eef4ff] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#0176d3] hover:underline"
+                      >
+                        {row.auto_number}
+                      </Link>
+                    ) : (
+                      <Link
+                        href={`/campaigns/${row.id}`}
+                        className="text-xs font-semibold text-[#0176d3] hover:underline"
+                      >
+                        -
+                      </Link>
+                    )}
                   </td>
-                  <td className="px-5 py-4 max-w-[200px] truncate text-slate-500 dark:text-slate-400" title={row.recipients}>
+                  <td className="max-w-[240px] truncate font-semibold text-[#0176d3]" title={row.campaign_name}>
+                    <Link href={`/campaigns/${row.id}`} className="hover:underline">
+                      {row.campaign_name}
+                    </Link>
+                  </td>
+                  <td className="max-w-[220px] truncate text-[#444444]" title={row.recipients}>
                     {row.recipients}
                   </td>
-                  <td className="px-5 py-4 text-right">
-                    <span className="font-semibold text-slate-700 dark:text-slate-350">{row.opens.toFixed(1)}%</span>
+                  <td className="text-right font-semibold text-[#181818]">
+                    {row.opens.toFixed(1)}%
                   </td>
-                  <td className="px-5 py-4 text-right">
-                    <span className="font-semibold text-slate-700 dark:text-slate-350">{row.clicks.toFixed(1)}%</span>
+                  <td className="text-right font-semibold text-[#181818]">
+                    {row.clicks.toFixed(1)}%
                   </td>
                 </tr>
               ))}

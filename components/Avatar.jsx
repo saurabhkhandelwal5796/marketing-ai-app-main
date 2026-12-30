@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { useState } from "react";
 
@@ -39,18 +39,20 @@ const SIZE_CLASSES = {
 
 export default function Avatar({ name, size = "md", imageUrl, className = "" }) {
   const [imageError, setImageError] = useState(false);
-  
+
   const sizeClass = SIZE_CLASSES[size] || SIZE_CLASSES.md;
   const initials = getInitials(name);
   const bgColor = getColorFromName(name);
-  
-  const showImage = imageUrl && !imageError;
-  
+
+  const trimmedUrl = typeof imageUrl === "string" ? imageUrl.trim() : "";
+  const isValidImageUrl = /^(https?:\/\/|data:image\/|\/)/i.test(trimmedUrl);
+  const showImage = isValidImageUrl && !imageError;
+
   if (showImage) {
     return (
       // eslint-disable-next-line @next/next/no-img-element
       <img
-        src={imageUrl}
+        src={trimmedUrl}
         alt={name || "Avatar"}
         className={`rounded-full object-cover ${sizeClass} ${className}`}
         onError={() => setImageError(true)}

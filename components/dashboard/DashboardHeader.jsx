@@ -1,43 +1,51 @@
 "use client";
 
-import { Download, RefreshCw } from "lucide-react";
+import { BarChart3, Download, RefreshCw } from "lucide-react";
 
 export default function DashboardHeader({ days, setDays, refresh, loading }) {
   return (
-    <div className="flex flex-col items-start justify-between gap-4 md:flex-row md:items-center">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900">Marketing Analytics Dashboard</h1>
-        <p className="mt-1 text-sm font-medium text-slate-500">Enterprise campaign insights across channels</p>
-      </div>
-      
-      <div className="flex items-center gap-3">
-        <select
-          value={days}
-          onChange={(e) => setDays(e.target.value)}
-          className="cursor-pointer appearance-none rounded-[12px] border border-slate-200 bg-white px-4 py-2.5 pr-8 text-sm font-semibold text-slate-700 shadow-sm outline-none transition-all focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 hover:bg-slate-50"
-        >
-          <option value="7">Last 7 Days</option>
-          <option value="30">Last 30 Days</option>
-          <option value="90">Last 90 Days</option>
-          <option value="all">Yearly / All Time</option>
-        </select>
-        
-        <button
-          onClick={() => window.print()}
-          className="group flex cursor-pointer items-center gap-2 rounded-[12px] border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md active:translate-y-0"
-        >
-          <Download size={16} className="text-slate-500 transition-colors group-hover:text-indigo-600" />
-          Export PDF
-        </button>
-        
-        <button
-          onClick={refresh}
-          disabled={loading}
-          className="group flex cursor-pointer items-center justify-center rounded-[12px] bg-slate-900 p-2.5 text-white shadow-sm transition-all hover:-translate-y-0.5 hover:bg-slate-800 hover:shadow-md active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:translate-y-0"
-          title="Refresh Data"
-        >
-          <RefreshCw size={18} className={loading ? "animate-spin" : ""} />
-        </button>
+    <div className="rounded-lg border border-[#dddbda] bg-white px-3 py-2 shadow-2xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#0176d3] text-white">
+            <BarChart3 size={15} />
+          </div>
+          <h1 className="text-sm font-bold tracking-tight text-[#032d60]">
+            Marketing Analytics Dashboard
+          </h1>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <select
+            value={days}
+            onChange={(e) => setDays(e.target.value)}
+            className="h-7 cursor-pointer rounded-full border border-[#747474] bg-white px-3 pr-6 text-xs font-semibold text-[#0176d3] outline-none transition hover:bg-[#f3f3f3] focus:border-[#0176d3]"
+          >
+            <option value="7">Last 7 Days</option>
+            <option value="30">Last 30 Days</option>
+            <option value="90">Last 90 Days</option>
+            <option value="all">Yearly / All Time</option>
+          </select>
+
+          <div className="inline-flex overflow-hidden rounded-full border border-[#747474] bg-white">
+            <button
+              onClick={() => window.print()}
+              className="flex h-7 cursor-pointer items-center gap-1.5 border-r border-[#dddbda] px-3 text-xs font-semibold text-[#0176d3] transition hover:bg-[#f3f3f3]"
+            >
+              <Download size={12} />
+              Export PDF
+            </button>
+            <button
+              onClick={refresh}
+              disabled={loading}
+              className="flex h-7 cursor-pointer items-center justify-center px-2.5 text-xs font-semibold text-[#0176d3] transition hover:bg-[#f3f3f3] disabled:cursor-not-allowed disabled:opacity-50"
+              title="Refresh Data"
+              aria-label="Refresh Data"
+            >
+              <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );

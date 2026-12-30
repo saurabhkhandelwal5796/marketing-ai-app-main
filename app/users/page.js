@@ -1,10 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Pencil, Trash2, UserPlus, Search, MoreHorizontal, Users } from "lucide-react";
+import { ChevronDown, Eye, Pencil, Trash2, UserPlus, Search, Users } from "lucide-react";
 import { getCurrentSessionId, getCurrentUserId } from "../../lib/getCurrentUserId";
+import { getClientSession } from "../../lib/sessionClient";
 import SortableHeader from "../../components/SortableHeader";
+import { ConfirmDialog, ExportButton, KanbanBoard, SelectionActionBar, TableSkeleton, ViewModeToggle } from "../../components/salesforce/ObjectPrimitives";
+import { downloadCsvFile, formatDateTimeIST } from "../../lib/objectUtils";
 
 
 function buildUserEditDetails(originalUser, nextForm) {
@@ -66,9 +70,15 @@ export default function UsersPage() {
   const [sortBy, setSortBy] = useState("created_at");
   const [sortOrder, setSortOrder] = useState("desc");
 
-  const [openDropdownId, setOpenDropdownId] = useState(null);
+  const [openActionMenu, setOpenActionMenu] = useState(null);
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [confirmState, setConfirmState] = useState(null);
+  const [confirmLoading, setConfirmLoading] = useState(false);
+  const selectAllRef = useRef(null);
+  const [viewMode, setViewMode] = useState("list"); // list | kanban
 
   const onSort = (key) => {
+    setOpenActionMenu(null);
     if (sortBy === key) {
       setSortOrder((prev) => (prev === "asc" ? "desc" : "asc"));
     } else {
@@ -84,15 +94,47 @@ export default function UsersPage() {
   }, [toast]);
 
   useEffect(() => {
-    const handleClickOutside = () => setOpenDropdownId(null);
-    document.addEventListener("click", handleClickOutside);
-    return () => document.removeEventListener("click", handleClickOutside);
-  }, []);
+    if (!openActionMenu) return undefined;
+    const close = () => setOpenActionMenu(null);
+    document.addEventListener("mousedown", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [openActionMenu]);
 
-  const toggleDropdown = (e, id) => {
-    e.stopPropagation();
-    e.nativeEvent.stopImmediatePropagation();
-    setOpenDropdownId((prev) => (prev === id ? null : id));
+  useEffect(() => {
+    const visibleSet = new Set(users.map((u) => u.id));
+    setSelectedIds((prev) => prev.filter((id) => visibleSet.has(id)));
+  }, [users]);
+
+  const allSelected = useMemo(
+    () => users.length > 0 && users.every((u) => selectedIds.includes(u.id)),
+    [users, selectedIds]
+  );
+
+  const someSelected = useMemo(
+    () => users.some((u) => selectedIds.includes(u.id)) && !allSelected,
+    [users, selectedIds, allSelected]
+  );
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someSelected;
+    }
+  }, [someSelected]);
+
+  const toggleSelect = (id) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleSelectAll = () => {
+    if (allSelected) {
+      setSelectedIds([]);
+      return;
+    }
+    setSelectedIds(users.map((u) => u.id));
   };
 
   const load = async (overrides = {}) => {
@@ -140,11 +182,10 @@ export default function UsersPage() {
   useEffect(() => {
     const loadSession = async () => {
       try {
-        const res = await fetch("/api/auth/session");
-        const data = await res.json();
-        if (!res.ok || !data?.user) return;
-        setSessionUser(data.user);
-        if (!data.user.is_admin) {
+        const user = await getClientSession();
+        if (!user) return;
+        setSessionUser(user);
+        if (!user.is_admin) {
           router.replace("/campaigns");
           return;
         }
@@ -257,26 +298,28 @@ export default function UsersPage() {
     }
   };
 
-  const approvePending = async (u) => {
-    const ok = window.confirm(`Approve "${u.name}"?`);
-    if (!ok) return;
-    await updateUserStatus(u, "Active");
-    setPendingUsers((prev) => prev.filter((x) => x.id !== u.id));
-    setToast("User approved successfully");
+  const approvePending = (u) => {
+    if (!u?.id) return;
+    setConfirmState({
+      mode: "approve",
+      user: u,
+      title: "Approve User Request",
+      message: `Approve "${u.name}"? They will immediately gain active access.`,
+      confirmLabel: "Approve",
+      tone: "primary",
+    });
   };
 
-  const rejectPending = async (u) => {
-    const ok = window.confirm(`Reject "${u.name}"?`);
-    if (!ok) return;
-    try {
-      const res = await fetch(`/api/users/${u.id}`, { method: "DELETE" });
-      const data = await res.json();
-      if (!res.ok || data?.error) throw new Error(data?.error || "Failed to reject user.");
-      setPendingUsers((prev) => prev.filter((x) => x.id !== u.id));
-      setToast("User rejected successfully");
-    } catch (e) {
-      setError(e?.message || "Failed to reject user.");
-    }
+  const rejectPending = (u) => {
+    if (!u?.id) return;
+    setConfirmState({
+      mode: "reject",
+      user: u,
+      title: "Reject User Request",
+      message: `Reject "${u.name}"? This removes their pending request.`,
+      confirmLabel: "Reject",
+      tone: "danger",
+    });
   };
 
   const onOpenUser = (u) => {
@@ -341,35 +384,103 @@ export default function UsersPage() {
     }
   };
 
-  const onDelete = async (u) => {
+  const onDelete = (u) => {
     if (!u?.id) return;
-    const ok = window.confirm(`Are you sure you want to delete user "${u.name}"?`);
-    if (!ok) return;
+    setConfirmState({
+      mode: "delete",
+      user: u,
+      title: "Delete User",
+      message: `Are you sure you want to delete user "${u.name}"?`,
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+  };
+
+  const handleExport = () => {
+    const source = selectedIds.length ? users.filter((u) => selectedIds.includes(u.id)) : users;
+    if (!source.length) return;
+    downloadCsvFile({
+      filename: `users-${new Date().toISOString().slice(0, 10)}.csv`,
+      headers: ["User No.", "Name", "Created Date", "Status", "Email", "Role"],
+      rows: source.map((u, idx) => [
+        u.auto_number || `USR-${String(idx + 1).padStart(3, "0")}`,
+        u.name || "",
+        formatDateTimeIST(u.created_at),
+        u.status || "Active",
+        u.email || "",
+        u.is_admin ? "Admin" : "User",
+      ]),
+    });
+  };
+
+  const onDeleteSelected = () => {
+    if (!selectedIds.length) return;
+    setConfirmState({
+      mode: "bulk_delete",
+      ids: [...selectedIds],
+      title: "Delete Selected Users",
+      message: `Delete ${selectedIds.length} selected user${selectedIds.length === 1 ? "" : "s"}? This action cannot be undone.`,
+      confirmLabel: "Delete Selected",
+      tone: "danger",
+    });
+  };
+
+  const handleConfirmAction = async () => {
+    if (!confirmState) return;
+    setConfirmLoading(true);
     setError("");
     setSuccess("");
     try {
-      const res = await fetch(`/api/users/${u.id}`, { method: "DELETE" });
-      const data = await res.json();
-      if (!res.ok || data?.error) throw new Error(data?.error || "Failed to delete user.");
-      setSuccess("User deleted.");
-      load({ page });
+      if (confirmState.mode === "approve" && confirmState.user) {
+        const u = confirmState.user;
+        await updateUserStatus(u, "Active");
+        setPendingUsers((prev) => prev.filter((x) => x.id !== u.id));
+        setToast("User approved successfully");
+      } else if (confirmState.mode === "reject" && confirmState.user) {
+        const u = confirmState.user;
+        const res = await fetch(`/api/users/${u.id}`, { method: "DELETE" });
+        const data = await res.json();
+        if (!res.ok || data?.error) throw new Error(data?.error || "Failed to reject user.");
+        setPendingUsers((prev) => prev.filter((x) => x.id !== u.id));
+        setToast("User rejected successfully");
+      } else if (confirmState.mode === "delete" && confirmState.user) {
+        const u = confirmState.user;
+        const res = await fetch(`/api/users/${u.id}`, { method: "DELETE" });
+        const data = await res.json();
+        if (!res.ok || data?.error) throw new Error(data?.error || "Failed to delete user.");
+        setSuccess("User deleted.");
+        load({ page });
+      } else if (confirmState.mode === "bulk_delete" && confirmState.ids?.length) {
+        for (const id of confirmState.ids) {
+          const res = await fetch(`/api/users/${id}`, { method: "DELETE" });
+          const data = await res.json();
+          if (!res.ok || data?.error) throw new Error(data?.error || "Failed to delete selected users.");
+        }
+        setSelectedIds([]);
+        setSuccess(`${confirmState.ids.length} user(s) deleted.`);
+        load({ page });
+      }
+      setConfirmState(null);
     } catch (e) {
-      setError(e?.message || "Failed to delete user.");
+      setError(e?.message || "Action failed.");
+      setConfirmState(null);
+    } finally {
+      setConfirmLoading(false);
     }
   };
 
   const totalPages = Math.max(1, Math.ceil((pagination.total || 0) / pageSize));
 
   return (
-    <main className="space-y-6 p-6">
+    <main className="min-h-full space-y-3 bg-[#f3f3f3] p-4">
       {toast ? (
-        <div className="fixed right-4 top-4 z-[200] w-[min(420px,calc(100vw-2rem))] rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 shadow-lg">
+        <div className="fixed right-4 top-4 z-[200] w-[min(420px,calc(100vw-2rem))] rounded-lg border border-[#dddbda] bg-white px-4 py-3 text-xs text-[#181818] shadow-lg">
           <div className="flex items-start justify-between gap-3">
             <p className="font-medium leading-snug">{toast}</p>
             <button
               type="button"
               onClick={() => setToast("")}
-              className="shrink-0 rounded-lg px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              className="shrink-0 rounded px-2 py-0.5 text-xs font-semibold text-[#0176d3] hover:bg-[#eef4ff]"
             >
               Close
             </button>
@@ -377,59 +488,71 @@ export default function UsersPage() {
         </div>
       ) : null}
       {/* HEADER */}
-      <section className="rounded-2xl border border-slate-200 bg-white px-6 py-5 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-xl font-bold text-slate-900">User Management</h1>
-            <p className="mt-1 text-xs font-medium text-slate-500">Manage users, permissions, and impersonation efficiently.</p>
-          </div>
+      <section className="rounded-lg border border-[#dddbda] bg-white px-3 py-2 shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#0176d3] text-white">
+              <Users size={15} />
+            </div>
+            <h1 className="text-sm font-bold text-[#032d60]">User Management</h1>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <ViewModeToggle view={viewMode} onChange={setViewMode} />
+            <ExportButton
+              onClick={handleExport}
+              disabled={users.length === 0}
+              label={selectedIds.length ? `Export (${selectedIds.length})` : "Export"}
+            />
             <button
               onClick={async () => {
                 setShowRequests(true);
                 await loadPendingRequests();
               }}
-              className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 shadow-sm transition-colors hover:bg-slate-50"
+              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[#747474] bg-white px-3 text-xs font-semibold text-[#0176d3] transition hover:bg-[#f3f3f3]"
             >
-              <Users size={16} />
+              <Users size={12} />
               User Requests
+              {pendingUsers.length > 0 ? (
+                <span className="rounded-full bg-[#eef4ff] px-1.5 py-0.5 text-[10px] font-bold text-[#0176d3]">
+                  {pendingUsers.length}
+                </span>
+              ) : null}
             </button>
             <button
               onClick={openCreateForm}
-              className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-transform hover:scale-[0.98] hover:bg-indigo-700"
+              className="inline-flex h-8 items-center rounded-full bg-[#0176d3] px-3.5 text-xs font-semibold text-white transition hover:bg-[#014486]"
             >
-              <UserPlus size={16} />
-              Add User
+              New
             </button>
           </div>
         </div>
       </section>
 
       {error ? (
-        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700 shadow-sm">{error}</div>
+        <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-[#ba0517]">{error}</div>
       ) : null}
       {success ? (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-700 shadow-sm">{success}</div>
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-[#2e844a]">{success}</div>
       ) : null}
 
-      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+      <section className="overflow-hidden rounded-lg border border-[#dddbda] bg-white shadow-2xs">
         
         {/* FILTER BAR */}
-        <div className="flex flex-wrap items-center gap-4 border-b border-slate-200 bg-slate-50/50 px-5 py-4">
-          <div className="relative min-w-[280px] flex-1">
-            <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+        <div className="flex flex-wrap items-center gap-2 border-b border-[#dddbda] bg-[#fafaf9] px-3 py-2">
+          <div className="relative min-w-[240px] flex-1">
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#706e6b]" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search by name or email..."
-              className="w-full rounded-lg border border-slate-300 pl-10 pr-3 py-2.5 text-sm outline-none transition-all focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+              className="h-8 w-full rounded-md border border-[#c9c9c9] bg-white pl-8 pr-3 text-xs text-[#181818] outline-none focus:border-[#0176d3]"
             />
           </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-3">
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
             <select
               value={roleFilter}
               onChange={(e) => setRoleFilter(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-medium text-slate-700 outline-none focus:border-indigo-500"
+              className="h-8 rounded-md border border-[#c9c9c9] bg-white px-2.5 text-xs font-medium text-[#181818] outline-none focus:border-[#0176d3]"
             >
               <option value="all">All Roles</option>
               <option value="Admin">Admin</option>
@@ -438,7 +561,7 @@ export default function UsersPage() {
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-medium text-slate-700 outline-none focus:border-indigo-500"
+              className="h-8 rounded-md border border-[#c9c9c9] bg-white px-2.5 text-xs font-medium text-[#181818] outline-none focus:border-[#0176d3]"
             >
               <option value="all">All Status</option>
               <option value="Active">Active</option>
@@ -449,140 +572,185 @@ export default function UsersPage() {
                 setPage(1);
                 load({ page: 1, search, role: roleFilter, status: statusFilter });
               }}
-              className="rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-all hover:bg-slate-800"
+              className="h-8 rounded-full bg-[#0176d3] px-4 text-xs font-semibold text-white hover:bg-[#014486]"
             >
               Apply
             </button>
           </div>
         </div>
 
-        {/* TABLE */}
+        {/* TABLE / KANBAN */}
         {loading ? (
-          <div className="flex h-40 items-center justify-center text-sm font-medium text-slate-500">Loading users...</div>
+          <div className="p-3">
+            <TableSkeleton rows={5} cols={8} />
+          </div>
         ) : users.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-16 text-center">
-            <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-slate-100 text-slate-400">
-              <Users size={32} />
+          <div className="flex flex-col items-center justify-center py-12 text-center">
+            <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-[#eef4ff] text-[#0176d3]">
+              <Users size={24} />
             </div>
-            <h3 className="text-lg font-semibold text-slate-900">No users found</h3>
-            <p className="mt-1 text-sm text-slate-500">We couldn&apos;t find any users matching your criteria.</p>
+            <h3 className="text-sm font-semibold text-[#181818]">No users found</h3>
+            <p className="mt-1 text-xs text-[#706e6b]">We couldn&apos;t find any users matching your criteria.</p>
             <button
               onClick={openCreateForm}
-              className="mt-6 inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-all hover:bg-indigo-700"
+              className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-[#0176d3] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#014486]"
             >
-              <UserPlus size={16} /> Add User
+              <UserPlus size={14} /> Add User
             </button>
           </div>
-        ) : (
+        ) : viewMode === "list" ? (
           <div className="overflow-x-auto">
-            <table className="min-w-full text-left text-sm">
-              <thead className="bg-white border-b border-slate-200">
+            <table className="salesforce-table min-w-full">
+              <thead>
                 <tr>
-                  <th className="px-6 py-4 font-semibold text-slate-500">Name</th>
-                  <th className="px-6 py-4 font-semibold text-slate-500">Email</th>
-                  <th className="px-6 py-4 font-semibold text-slate-500">Role</th>
-                  <th className="px-6 py-4 font-semibold text-slate-500">Status</th>
-                  {/* <th className="px-6 py-4 font-semibold text-slate-500">Created</th> */}
-                  <SortableHeader 
-                    label="Created Date" 
-                    sortKey="created_at" 
-                    sortBy={sortBy} 
-                    sortOrder={sortOrder} 
-                    onSort={onSort}
-                    className="px-6 py-4 font-semibold text-slate-500"
-                  />
-
-                  <th className="px-6 py-4 text-right font-semibold text-slate-500">Actions</th>
+                  <th className="w-10 text-center">
+                    <input
+                      ref={selectAllRef}
+                      type="checkbox"
+                      checked={allSelected}
+                      onChange={toggleSelectAll}
+                      aria-label="Select all users"
+                      className="h-3.5 w-3.5 cursor-pointer accent-[#0176d3]"
+                    />
+                  </th>
+                  <SortableHeader label="User No." sortKey="auto_number" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                  <SortableHeader label="Name" sortKey="name" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                  <SortableHeader label="Created Date" sortKey="created_at" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                  <SortableHeader label="Status" sortKey="status" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                  <SortableHeader label="Email" sortKey="email" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                  <SortableHeader label="Role" sortKey="is_admin" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                  <th className="text-right">Action</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 bg-white">
-                {users.map((u) => {
-
+              <tbody>
+                {users.map((u, idx) => {
                   const status = u.status || "Active";
                   const statusStyles =
                     status === "Active"
-                      ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
+                      ? "bg-emerald-50 text-[#2e844a] border-emerald-200"
                       : status === "Pending"
-                        ? "bg-amber-50 text-amber-700 ring-1 ring-amber-200"
-                        : "bg-rose-50 text-rose-700 ring-1 ring-rose-200";
+                      ? "bg-amber-50 text-[#dd7a01] border-amber-200"
+                      : "bg-red-50 text-[#ba0517] border-red-200";
+                  const isSelected = selectedIds.includes(u.id);
                   return (
-                    <tr key={u.id} className="group transition-colors hover:bg-slate-50">
-                      <td className="px-6 py-4">
-                        <div className="flex items-center gap-3">
-                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-slate-100 font-bold text-slate-600 ring-1 ring-slate-200">
+                    <tr key={u.id} className={isSelected ? "bg-[#eef4ff]/60" : ""}>
+                      <td className="w-10 text-center" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleSelect(u.id)}
+                          aria-label={`Select ${u.name}`}
+                          className="h-3.5 w-3.5 cursor-pointer accent-[#0176d3]"
+                        />
+                      </td>
+                      <td onClick={(e) => e.stopPropagation()} className="whitespace-nowrap">
+                        <Link
+                          href={`/users/${u.id}`}
+                          className="inline-block rounded bg-[#eef4ff] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#0176d3] hover:underline"
+                        >
+                          {u.auto_number || `USR-${String(idx + 1).padStart(3, "0")}`}
+                        </Link>
+                      </td>
+                      <td onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center gap-2.5">
+                          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#eef4ff] text-xs font-bold text-[#0176d3]">
                             {(u.name || "U").charAt(0).toUpperCase()}
                           </div>
-                          <button onClick={() => onOpenUser(u)} className="font-semibold text-slate-900 transition-colors hover:text-indigo-600">
+                          <Link
+                            href={`/users/${u.id}`}
+                            className="font-semibold text-[#0176d3] hover:underline"
+                          >
                             {u.name}
-                          </button>
+                          </Link>
                         </div>
                       </td>
-                      <td className="px-6 py-4 font-medium text-slate-600">{u.email}</td>
-                      <td className="px-6 py-4">
-                        <span className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-bold ${u.is_admin ? "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200" : "bg-slate-100 text-slate-700 ring-1 ring-slate-200"}`}>
-                          {u.is_admin ? "Admin" : "User"}
-                        </span>
+                      <td className="whitespace-nowrap text-xs text-[#444444]">
+                        {formatDateTimeIST(u.created_at)}
                       </td>
-                      <td className="px-6 py-4">
-                        <span className={`inline-flex items-center rounded-md px-2.5 py-1 text-xs font-bold ${statusStyles}`}>
+                      <td>
+                        <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold ${statusStyles}`}>
                           {status}
                         </span>
                       </td>
-                      {/* <td className="px-6 py-4 text-xs font-medium text-slate-500">
-                        {new Date(u.created_at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}
-                      </td> */}
-                                            <td className="px-6 py-4 text-xs font-medium text-slate-500">
-                        {new Date(u.created_at).toLocaleString("en-IN", { 
-                          year: 'numeric', 
-                          month: 'short', 
-                          day: 'numeric',
-                          hour: "2-digit",
-                          minute: "2-digit",
-                          hour12: true,
-                          timeZone: "Asia/Kolkata"
-                        })}
+                      <td className="text-xs text-[#444444]">{u.email}</td>
+                      <td>
+                        <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold ${u.is_admin ? "bg-[#eef4ff] text-[#0176d3]" : "bg-[#f3f3f3] text-[#444444]"}`}>
+                          {u.is_admin ? "Admin" : "User"}
+                        </span>
                       </td>
-
-                      <td className="px-6 py-4 text-right">
-                        <div className="relative inline-block">
-                          <button
-                            onClick={(e) => toggleDropdown(e, u.id)}
-                            className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${openDropdownId === u.id ? "bg-slate-200 text-slate-800" : "text-slate-400 hover:bg-slate-100 hover:text-slate-600"}`}
-                          >
-                            <MoreHorizontal size={18} />
-                          </button>
-                          {openDropdownId === u.id && (
-                            <div className="absolute right-0 top-10 z-[60] w-44 origin-top-right overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg animate-in fade-in slide-in-from-top-2">
-                              <div className="flex flex-col py-1 text-left">
-                                <button
-                                  onClick={(e) => { e.stopPropagation(); setOpenDropdownId(null); openViewForm(u); }}
-                                  className="flex w-full items-center gap-2 px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-indigo-600"
-                                >
-                                  <Users size={14} className="text-slate-400" /> View User
-                                </button>
-                                <button
-                                  onClick={(e) => { e.stopPropagation(); setOpenDropdownId(null); openEditForm(u); }}
-                                  className="flex w-full items-center gap-2 px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-indigo-600"
-                                >
-                                  <Pencil size={14} className="text-slate-400" /> Edit User
-                                </button>
-                                <div className="my-1 border-t border-slate-100"></div>
-                                <button
-                                  onClick={(e) => { e.stopPropagation(); setOpenDropdownId(null); onDelete(u); }}
-                                  className="flex w-full items-center gap-2 px-4 py-2.5 text-sm font-medium text-red-600 hover:bg-red-50"
-                                >
-                                  <Trash2 size={14} className="text-red-500" /> Delete User
-                                </button>
-                              </div>
-                            </div>
-                          )}
-                        </div>
+                      <td className="text-right" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (openActionMenu?.user?.id === u.id) {
+                              setOpenActionMenu(null);
+                              return;
+                            }
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            setOpenActionMenu({
+                              user: u,
+                              top: rect.bottom + 4,
+                              right: Math.max(8, window.innerWidth - rect.right),
+                            });
+                          }}
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition ${
+                            openActionMenu?.user?.id === u.id
+                              ? "border-[#0176d3] bg-[#eef4ff] text-[#0176d3]"
+                              : "border-[#dddbda] bg-white text-[#181818] hover:bg-[#f3f3f3]"
+                          }`}
+                        >
+                          Action
+                          <ChevronDown size={13} />
+                        </button>
                       </td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
+          </div>
+        ) : (
+          <div className="p-3">
+            <KanbanBoard
+              columns={["Active", "Pending", "Rejected"].map((st) => ({
+                key: st,
+                label: st,
+                items: users.filter((u) => (u.status || "Active") === st),
+              }))}
+              emptyText="No users"
+              renderCard={(u, idx) => (
+                <article
+                  key={u.id}
+                  onClick={() => onOpenUser(u)}
+                  className="cursor-pointer rounded-md border border-[#dddbda] bg-white p-3 shadow-2xs transition hover:border-[#0176d3]"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <Link
+                      href={`/users/${u.id}`}
+                      onClick={(e) => e.stopPropagation()}
+                      className="text-xs font-semibold text-[#0176d3] hover:underline"
+                    >
+                      {u.name}
+                    </Link>
+                    <Link
+                      href={`/users/${u.id}`}
+                      onClick={(e) => e.stopPropagation()}
+                      className="shrink-0 rounded bg-[#eef4ff] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#0176d3] hover:underline"
+                    >
+                      {u.auto_number || `USR-${String(idx + 1).padStart(3, "0")}`}
+                    </Link>
+                  </div>
+                  <p className="mt-1 truncate text-[11px] text-[#444444]">{u.email}</p>
+                  <p className="mt-1 text-[11px] text-[#706e6b]">Created: {formatDateTimeIST(u.created_at)}</p>
+                  <div className="mt-2 flex items-center justify-between">
+                    <span className="rounded bg-[#f3f3f3] px-2 py-0.5 text-[10px] font-semibold text-[#444444]">
+                      {u.is_admin ? "Admin" : "User"}
+                    </span>
+                  </div>
+                </article>
+              )}
+            />
           </div>
         )}
 
@@ -817,6 +985,82 @@ export default function UsersPage() {
           </div>
         </div>
       ) : null}
+
+      {openActionMenu?.user ? (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{
+            top:
+              typeof window !== "undefined"
+                ? Math.min(openActionMenu.top, window.innerHeight - 130)
+                : openActionMenu.top,
+            right: openActionMenu.right,
+          }}
+          className="fixed z-[80] w-36 rounded-md border border-[#dddbda] bg-white py-1 shadow-lg"
+          role="menu"
+          aria-label="User actions"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = openActionMenu.user;
+              setOpenActionMenu(null);
+              openViewForm(target);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs font-medium text-[#181818] hover:bg-[#eef4ff] hover:text-[#0176d3]"
+          >
+            <Eye size={13} className="text-[#706e6b]" />
+            <span>View User</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = openActionMenu.user;
+              setOpenActionMenu(null);
+              openEditForm(target);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs font-medium text-[#181818] hover:bg-[#eef4ff] hover:text-[#0176d3]"
+          >
+            <Pencil size={13} className="text-[#0176d3]" />
+            <span>Edit User</span>
+          </button>
+          <div className="my-1 border-t border-[#ecebea]" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = openActionMenu.user;
+              setOpenActionMenu(null);
+              onDelete(target);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs font-medium text-[#ba0517] hover:bg-red-50"
+          >
+            <Trash2 size={13} />
+            <span>Delete User</span>
+          </button>
+        </div>
+      ) : null}
+
+      <ConfirmDialog
+        open={Boolean(confirmState)}
+        title={confirmState?.title}
+        message={confirmState?.message}
+        confirmLabel={confirmState?.confirmLabel || "Confirm"}
+        tone={confirmState?.tone || "danger"}
+        loading={confirmLoading}
+        onConfirm={handleConfirmAction}
+        onCancel={() => {
+          if (!confirmLoading) setConfirmState(null);
+        }}
+      />
+
+      <SelectionActionBar
+        count={selectedIds.length}
+        deleting={confirmLoading}
+        onDeleteSelected={onDeleteSelected}
+      />
     </main>
   );
 }

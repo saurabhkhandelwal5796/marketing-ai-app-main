@@ -1,33 +1,37 @@
 import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
 
-export default function SortableHeader({ 
-  label, 
-  sortKey, 
-  sortBy, 
-  sortOrder, 
-  onSort, 
+export default function SortableHeader({
+  label,
+  sortKey,
+  sortBy,
+  sortOrder,
+  onSort,
   align = "left",
-  className = ""
+  className = "",
 }) {
   const isActive = sortBy === sortKey;
   const isAsc = isActive && sortOrder === "asc";
   const isDesc = isActive && sortOrder === "desc";
 
   return (
-    <th 
-      className={`px-4 py-3 font-medium cursor-pointer group hover:bg-slate-100 transition-colors select-none ${
-        align === "center" ? "text-center" : "text-left"
+    <th
+      className={`cursor-pointer select-none whitespace-nowrap px-2.5 py-2 text-[11px] font-bold transition-colors group hover:bg-[#f3f3f3] ${
+        align === "center" ? "text-center" : align === "right" ? "text-right" : "text-left"
       } ${className}`}
       onClick={() => onSort(sortKey)}
     >
-      <div className={`inline-flex items-center gap-1.5 ${align === "center" ? "justify-center" : "justify-start"}`}>
-        <span className={isActive ? "text-blue-600 font-semibold" : ""}>{label}</span>
+      <div
+        className={`inline-flex items-center gap-1 ${
+          align === "center" ? "justify-center" : align === "right" ? "justify-end" : "justify-start"
+        }`}
+      >
+        <span className={isActive ? "font-bold text-[#0176d3]" : ""}>{label}</span>
         {isAsc ? (
-          <ArrowUp size={14} className="text-blue-600" />
+          <ArrowUp size={12} className="shrink-0 text-[#0176d3]" />
         ) : isDesc ? (
-          <ArrowDown size={14} className="text-blue-600" />
+          <ArrowDown size={12} className="shrink-0 text-[#0176d3]" />
         ) : (
-          <ArrowUpDown size={14} className="text-slate-400 opacity-0 transition-opacity group-hover:opacity-100" />
+          <ArrowUpDown size={12} className="shrink-0 text-[#706e6b] opacity-0 transition-opacity group-hover:opacity-100" />
         )}
       </div>
     </th>

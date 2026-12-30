@@ -18,6 +18,7 @@ create table if not exists public.milestone_tasks (
   id uuid primary key default gen_random_uuid(),
   milestone_id uuid not null references public.milestones(id) on delete cascade,
   title text not null,
+  description text not null default '',
   task_type text not null default 'Generic Task',
   assignee_id uuid references public.users(id) on delete set null,
   status text not null default 'Not Started' check (status in ('Not Started', 'In Progress', 'Completed')),

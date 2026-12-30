@@ -1,9 +1,19 @@
 "use client";
 
 import { use, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
+import { FileText, ListChecks, Sparkles } from "lucide-react";
 import ThinkingDisplay from "../../../components/ThinkingDisplay";
 import { getCurrentSessionId, getCurrentUserId } from "../../../lib/getCurrentUserId";
+import {
+  ChildRecordsTable,
+  LightningRecordTabs,
+  MiscInfoCard,
+  ObjectDetailLayout,
+  ParentLookupCard,
+} from "../../../components/salesforce/ObjectPrimitives";
+import { formatDateOnlyIST, formatDateTimeIST } from "../../../lib/objectUtils";
 
 const PENDING_VIEW_TASK_KEY = "audit.pendingViewedTask";
 
@@ -90,6 +100,7 @@ export default function TaskDetailPage({ params }) {
   const [guideLoading, setGuideLoading] = useState(false);
   const [guideText, setGuideText] = useState("");
   const [dueReason, setDueReason] = useState("");
+  const [relatedTasks, setRelatedTasks] = useState([]);
 
   // Next.js passes params as a Promise in this version.
   const resolvedParams = use(params);
@@ -187,6 +198,17 @@ export default function TaskDetailPage({ params }) {
         if (!userRes.ok || userData?.error) throw new Error(userData?.error || "Failed to load users.");
         setTask(taskResult.task);
         setUsers(Array.isArray(userData.users) ? userData.users : []);
+        if (taskResult?.task?.campaign_id) {
+          try {
+            const relRes = await fetch(`/api/tasks?campaignId=${encodeURIComponent(taskResult.task.campaign_id)}&sortBy=created_at&sortOrder=desc`);
+            const relData = await relRes.json();
+            if (relRes.ok && Array.isArray(relData?.tasks)) {
+              setRelatedTasks(relData.tasks.filter((t) => t.id !== taskResult.task.id));
+            }
+          } catch {
+            // non-critical
+          }
+        }
       } catch (e) {
         setError(e?.message || "Failed to load.");
       } finally {
@@ -356,250 +378,353 @@ export default function TaskDetailPage({ params }) {
     );
   }
 
+  const parentCampaignHref = task.campaign_id ? `/campaigns/${task.campaign_id}` : null;
+  const parentMilestoneHref = task.milestone_id
+    ? `/milestones/${task.campaign_id || "general"}/${task.milestone_id}`
+    : null;
+
   return (
-    <main className="space-y-4 p-6">
-      <div className="flex items-center justify-between gap-3">
-        <button
-          onClick={() => {
-            if (returnTo) router.push(returnTo);
-            else router.back();
-          }}
-          className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-        >
-          ← Back to Tasks
-        </button>
-        {savingToast ? (
-          <span className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700">
-            {savingToast}
-          </span>
-        ) : null}
-      </div>
-
-      {error ? (
-        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>
-      ) : null}
-
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
-        <section className="space-y-4 lg:col-span-3">
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <input
-              value={task.title || ""}
-              onChange={(e) => setTask((prev) => ({ ...prev, title: e.target.value }))}
-              onBlur={() => patch({ title: task.title })}
-              className="w-full rounded-xl border border-slate-300 px-3 py-3 text-lg font-semibold text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-            />
-
-            <div className="mt-4 flex flex-wrap items-center gap-2">
-              <StatusPipeline value={task.status || "To Do"} onChange={(next) => patch({ status: next })} />
+    <ObjectDetailLayout
+      header={
+        <section className="rounded-lg border border-[#dddbda] bg-white px-3 py-2 shadow-2xs">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">Task</span>
+                <span className="rounded bg-[#eef4ff] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#0176d3]">
+                  {task.auto_number || "TSK-001"}
+                </span>
+                <span className="rounded-full border border-[#dddbda] bg-[#fafaf9] px-2 py-0.5 text-[10px] font-semibold text-[#181818]">
+                  {task.status || "To Do"}
+                </span>
+              </div>
+              <h1 className="mt-0.5 truncate text-sm font-bold text-[#032d60]" title={task.title || "Untitled Task"}>
+                {task.title || "Untitled Task"}
+              </h1>
             </div>
 
-            <div className="mt-4">
-              <p className="text-xs font-semibold text-slate-700">Priority</p>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {PRIORITIES.map((p) => (
-                  <button
-                    key={`prio-${p}`}
-                    type="button"
-                    onClick={() => patch({ priority: p })}
-                    className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
-                      task.priority === p
-                        ? "border-blue-500 bg-blue-500 text-white"
-                        : "border-slate-300 bg-white text-slate-700 hover:border-slate-400"
-                    }`}
-                  >
-                    {p}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="mt-4">
-              <p className="text-xs font-semibold text-slate-700">Task Type</p>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {TASK_TYPES.map((tt) => (
-                  <button
-                    key={`type-${tt}`}
-                    type="button"
-                    onClick={() => patch({ task_type: tt })}
-                    className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
-                      task.task_type === tt
-                        ? "border-blue-500 bg-blue-500 text-white"
-                        : "border-slate-300 bg-white text-slate-700 hover:border-slate-400"
-                    }`}
-                  >
-                    {tt}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="mt-4">
-              <p className="text-xs font-semibold text-slate-700">Description</p>
-              <textarea
-                value={task.description || ""}
-                onChange={(e) => setTask((prev) => ({ ...prev, description: e.target.value }))}
-                onBlur={() => patch({ description: task.description })}
-                rows={4}
-                className="mt-1 w-full resize-none rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-              />
-            </div>
-
-            {Array.isArray(task.channel_tags) && task.channel_tags.length ? (
-              <div className="mt-4">
-                <p className="text-xs font-semibold text-slate-700">Channel Tags</p>
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {task.channel_tags.map((tag) => (
-                    <span
-                      key={`tag-${tag}`}
-                      className="rounded-full border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-700"
-                    >
-                      {tag}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-
-            <div className="mt-4">
-              <p className="text-xs font-semibold text-slate-700">Campaign Context</p>
-              <div className="mt-1 whitespace-pre-wrap rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
-                {task.campaign_context || "—"}
-              </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {savingToast ? (
+                <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-[#2e844a]">
+                  {savingToast}
+                </span>
+              ) : null}
+              <button
+                onClick={() => {
+                  if (returnTo) router.push(returnTo);
+                  else router.back();
+                }}
+                className="rounded-full border border-[#747474] bg-white px-3 py-1 text-xs font-semibold text-[#0176d3] hover:bg-[#f3f3f3]"
+              >
+                ← Back to Tasks
+              </button>
             </div>
           </div>
+
+          {error ? (
+            <div className="mt-2 rounded-md border border-red-200 bg-red-50 px-3 py-1.5 text-xs text-[#ba0517]">{error}</div>
+          ) : null}
         </section>
+      }
+      left={
+        <LightningRecordTabs
+          defaultTab="details"
+          tabs={[
+            {
+              id: "details",
+              label: "Details",
+              icon: FileText,
+              content: (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#706e6b]">
+                      Task Title
+                    </label>
+                    <input
+                      value={task.title || ""}
+                      onChange={(e) => setTask((prev) => ({ ...prev, title: e.target.value }))}
+                      onBlur={() => patch({ title: task.title })}
+                      className="mt-1 w-full rounded-md border border-[#c9c9c9] px-3 py-1.5 text-sm font-semibold text-[#181818] outline-none transition focus:border-[#0176d3] focus:ring-2 focus:ring-[#0176d3]/20"
+                    />
+                  </div>
 
-        <aside className="space-y-4 lg:col-span-2">
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <p className="text-sm font-semibold text-slate-900">Details</p>
-            <div className="mt-4 space-y-3">
-              <div>
-                <p className="text-xs font-semibold text-slate-700">Assignee</p>
-                <select
-                  value={task.assignee_id || ""}
-                  onChange={(e) => patch({ assignee_id: e.target.value || null, assignee_team: null })}
-                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700"
-                >
-                  <option value="">Unassigned</option>
-                  {users.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.avatar || ""} {u.name} — {u.role || "—"}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  <div>
+                    <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#706e6b]">Status Path</p>
+                    <StatusPipeline value={task.status || "To Do"} onChange={(next) => patch({ status: next })} />
+                  </div>
 
-              <div>
-                <div className="flex items-center justify-between">
-                  <p className="text-xs font-semibold text-slate-700">Due Date</p>
-                  <button
-                    onClick={suggestDueDate}
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                  >
-                    AI Suggest
-                  </button>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#706e6b]">
+                        Priority
+                      </label>
+                      <select
+                        value={task.priority || "Medium"}
+                        onChange={(e) => patch({ priority: e.target.value })}
+                        className="mt-1 w-full rounded-md border border-[#c9c9c9] bg-white px-2.5 py-1.5 text-xs font-medium text-[#181818] outline-none transition focus:border-[#0176d3]"
+                      >
+                        {PRIORITIES.map((p) => (
+                          <option key={`prio-${p}`} value={p}>
+                            {p}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#706e6b]">
+                        Task Type
+                      </label>
+                      <select
+                        value={task.task_type || "Generic Task"}
+                        onChange={(e) => patch({ task_type: e.target.value })}
+                        className="mt-1 w-full rounded-md border border-[#c9c9c9] bg-white px-2.5 py-1.5 text-xs font-medium text-[#181818] outline-none transition focus:border-[#0176d3]"
+                      >
+                        {TASK_TYPES.map((tt) => (
+                          <option key={`type-${tt}`} value={tt}>
+                            {tt}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-[#706e6b]">Description</p>
+                    <textarea
+                      value={task.description || ""}
+                      onChange={(e) => setTask((prev) => ({ ...prev, description: e.target.value }))}
+                      onBlur={() => patch({ description: task.description })}
+                      rows={4}
+                      className="mt-1 w-full resize-none rounded-md border border-[#c9c9c9] px-3 py-2 text-xs text-[#181818] outline-none transition focus:border-[#0176d3] focus:ring-2 focus:ring-[#0176d3]/20"
+                    />
+                  </div>
+
+                  {Array.isArray(task.channel_tags) && task.channel_tags.length ? (
+                    <div>
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-[#706e6b]">Channel Tags</p>
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {task.channel_tags.map((tag) => (
+                          <span
+                            key={`tag-${tag}`}
+                            className="rounded-full border border-[#dddbda] bg-[#fafaf9] px-2.5 py-0.5 text-[11px] text-[#444444]"
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-[#706e6b]">Campaign Context</p>
+                    <div className="mt-1 whitespace-pre-wrap rounded-md border border-[#dddbda] bg-[#fafaf9] px-3 py-2 text-xs text-[#444444]">
+                      {task.campaign_context || "—"}
+                    </div>
+                  </div>
                 </div>
-                <input
-                  type="date"
-                  value={task.due_date || ""}
-                  onChange={(e) => patch({ due_date: e.target.value || null })}
-                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700"
+              ),
+            },
+            {
+              id: "ai-guide",
+              label: "AI Task Guide",
+              icon: Sparkles,
+              content: (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-[#032d60]">✦ AI Task Guide</h3>
+                      <p className="text-[11px] text-[#706e6b]">Step-by-step execution guide and copy-ready drafts for this task</p>
+                    </div>
+                    <button
+                      onClick={generateGuide}
+                      className="rounded-full bg-[#0176d3] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#014486]"
+                    >
+                      {guideText ? "Regenerate Guide" : "Generate Guide"}
+                    </button>
+                  </div>
+
+                  {guideLoading ? (
+                    <div className="rounded-md border border-[#dddbda] bg-[#fafaf9] p-3 text-xs text-[#444444]">
+                      <ThinkingDisplay preset="general" />
+                    </div>
+                  ) : null}
+
+                  {!guideLoading && !guideText ? (
+                    <div className="rounded-md border border-dashed border-[#dddbda] bg-[#fafaf9] p-6 text-center text-xs text-[#706e6b]">
+                      Click &ldquo;Generate Guide&rdquo; to create tailored AI execution steps and copy-ready snippets for this task.
+                    </div>
+                  ) : null}
+
+                  {guideText ? (
+                    <div className="space-y-2.5">
+                      {(() => {
+                        const { main, bonus } = parseGuide(guideText);
+                        return (
+                          <>
+                            {main.map((s) => (
+                              <div key={s.title} className="rounded-md border border-[#dddbda] bg-white p-3">
+                                <div className="border-b border-[#f3f3f3] pb-1.5 text-xs font-semibold text-[#181818]">
+                                  {s.title}
+                                </div>
+                                <div className="mt-1.5 whitespace-pre-wrap text-xs leading-5 text-[#444444]">
+                                  {s.body.trim()}
+                                </div>
+                              </div>
+                            ))}
+                            {bonus.map((s) => (
+                              <div key={`bonus-${s.title}`} className="rounded-md border border-[#dddbda] bg-white p-3">
+                                <div className="border-b border-[#f3f3f3] pb-1.5 text-xs font-semibold text-[#181818]">
+                                  {s.title}
+                                </div>
+                                <div className="mt-2 rounded-md border border-[#dddbda] bg-[#fafaf9] p-2.5">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <p className="text-[11px] font-semibold text-[#444444]">Copy-ready</p>
+                                    <button
+                                      onClick={() => navigator.clipboard.writeText(String(s.body || "").trim())}
+                                      className="rounded-full border border-[#747474] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#0176d3] hover:bg-[#f3f3f3]"
+                                    >
+                                      Copy
+                                    </button>
+                                  </div>
+                                  <pre className="mt-1.5 whitespace-pre-wrap text-xs leading-5 text-[#181818]">
+                                    {String(s.body || "").trim()}
+                                  </pre>
+                                </div>
+                              </div>
+                            ))}
+                          </>
+                        );
+                      })()}
+                    </div>
+                  ) : null}
+                </div>
+              ),
+            },
+            {
+              id: "related",
+              label: task.campaign_id ? "Related Tasks" : "Deliverables & Siblings",
+              icon: ListChecks,
+              count: relatedTasks.length,
+              content: (
+                <ChildRecordsTable
+                  title={task.campaign_id ? "Related Campaign Tasks" : "Task Deliverables & Context"}
+                  count={relatedTasks.length}
+                  columns={[
+                    {
+                      key: "title",
+                      label: "Task Title",
+                      render: (row) => (
+                        <Link
+                          href={`/tasks/${encodeURIComponent(row.id)}`}
+                          className="font-semibold text-[#0176d3] hover:underline"
+                        >
+                          {row.title}
+                        </Link>
+                      ),
+                    },
+                    {
+                      key: "created_at",
+                      label: "Created Date",
+                      render: (row) => <span className="whitespace-nowrap text-xs text-[#444444]">{formatDateTimeIST(row.created_at)}</span>,
+                    },
+                    {
+                      key: "status",
+                      label: "Status",
+                      render: (row) => (
+                        <span className="rounded-full border border-[#dddbda] bg-[#fafaf9] px-2 py-0.5 text-[11px] font-semibold text-[#181818]">
+                          {row.status || "To Do"}
+                        </span>
+                      ),
+                    },
+                    {
+                      key: "auto_number",
+                      label: "Task No.",
+                      render: (row) => (
+                        <Link
+                          href={`/tasks/${encodeURIComponent(row.id)}`}
+                          className="inline-block rounded bg-[#eef4ff] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#0176d3] hover:underline"
+                        >
+                          {row.auto_number || "TSK-001"}
+                        </Link>
+                      ),
+                    },
+                    {
+                      key: "due_date",
+                      label: "Due Date",
+                      render: (row) => <span className="text-xs text-[#444444]">{formatDateOnlyIST(row.due_date)}</span>,
+                    },
+                  ]}
+                  rows={relatedTasks.map((rt) => ({ ...rt, key: rt.id }))}
+                  emptyText="No related sibling tasks found."
                 />
-                {dueReason ? <p className="mt-1 text-xs italic text-slate-500">{dueReason}</p> : null}
-              </div>
-              
-              <div>
-  <p className="text-xs font-semibold text-slate-700">Priority</p>
-  <select
-    value={task.priority || "Medium"}
-    onChange={(e) => patch({ priority: e.target.value })}
-    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700"
-  >
-    {PRIORITIES.map((p) => (
-      <option key={p} value={p}>{p}</option>
-    ))}
-  </select>
-</div>
+              ),
+            },
+          ]}
+        />
+      }
+      right={
+        <MiscInfoCard
+          title="Miscellaneous & Parent Lookup"
+          autoNumber={task.auto_number || "TSK-001"}
+          autoNumberLabel="Task Number"
+          createdAt={task.created_at}
+        >
+          <ParentLookupCard
+            label="Parent Campaign"
+            title={task.campaign_name ? `${task.campaign_no ? `${task.campaign_no} · ` : ""}${task.campaign_name}` : task.campaign_id ? "Open Campaign" : null}
+            href={parentCampaignHref}
+            emptyText="No parent campaign linked"
+          />
+          {task.milestone_id || task.milestone_name ? (
+            <ParentLookupCard
+              label="Parent Milestone"
+              title={task.milestone_name || "Open Milestone"}
+              href={parentMilestoneHref}
+              emptyText="None"
+            />
+          ) : null}
 
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
-                <p className="text-xs font-semibold text-slate-700">Task ID</p>
-                <p className="mt-1 break-all">{taskId}</p>
-              </div>
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
-                <p className="text-xs font-semibold text-slate-700">Created Date</p>
-                {/* <p className="mt-1">{task.created_at}</p> */}
-                <p className="mt-1">{formatDatePretty(task.created_at)}</p>
-
-
-              </div>
+          <div className="space-y-2.5 pt-2">
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#706e6b]">Assignee</p>
+              <select
+                value={task.assignee_id || ""}
+                onChange={(e) => patch({ assignee_id: e.target.value || null, assignee_team: null })}
+                className="mt-1 w-full rounded-md border border-[#c9c9c9] bg-white px-2.5 py-1.5 text-xs text-[#181818]"
+              >
+                <option value="">Unassigned</option>
+                {users.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.avatar || ""} {u.name} — {u.role || "—"}
+                  </option>
+                ))}
+              </select>
             </div>
-          </div>
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="flex items-center justify-between">
-              <p className="text-sm font-semibold text-slate-900">✦ AI Task Guide</p>
-              <div className="flex items-center gap-2">
+            <div>
+              <div className="flex items-center justify-between">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#706e6b]">Due Date</p>
                 <button
-                  onClick={generateGuide}
-                  className="rounded-xl bg-slate-900 px-3.5 py-2 text-sm font-semibold text-white hover:bg-slate-800"
+                  type="button"
+                  onClick={suggestDueDate}
+                  className="rounded-full border border-[#747474] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#0176d3] hover:bg-[#f3f3f3]"
                 >
-                  {guideText ? "Regenerate" : "Generate Guide"}
+                  AI Suggest
                 </button>
               </div>
-            </div>
-            <div className="mt-3">
-              {guideLoading ? (
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
-                  <ThinkingDisplay preset="general" />
-                </div>
-              ) : null}
-              {guideText ? (
-                <div className="space-y-3">
-                  {(() => {
-                    const { main, bonus } = parseGuide(guideText);
-                    return (
-                      <>
-                        {main.map((s) => (
-                          <div key={s.title} className="rounded-xl border border-slate-200 bg-white p-4">
-                            <div className="border-b border-slate-200 pb-2 text-sm font-semibold text-slate-900">
-                              {s.title}
-                            </div>
-                            <div className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-700">
-                              {s.body.trim()}
-                            </div>
-                          </div>
-                        ))}
-                        {bonus.map((s) => (
-                          <div key={`bonus-${s.title}`} className="rounded-xl border border-slate-200 bg-white p-4">
-                            <div className="border-b border-slate-200 pb-2 text-sm font-semibold text-slate-900">
-                              {s.title}
-                            </div>
-                            <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
-                              <div className="flex items-center justify-between gap-2">
-                                <p className="text-xs font-semibold text-slate-700">Copy-ready</p>
-                                <button
-                                  onClick={() => navigator.clipboard.writeText(String(s.body || "").trim())}
-                                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                                >
-                                  Copy
-                                </button>
-                              </div>
-                              <pre className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-700">
-                                {String(s.body || "").trim()}
-                              </pre>
-                            </div>
-                          </div>
-                        ))}
-                      </>
-                    );
-                  })()}
-                </div>
-              ) : null}
+              <input
+                type="date"
+                value={task.due_date || ""}
+                onChange={(e) => patch({ due_date: e.target.value || null })}
+                className="mt-1 w-full rounded-md border border-[#c9c9c9] bg-white px-2.5 py-1.5 text-xs text-[#181818]"
+              />
+              {dueReason ? <p className="mt-1 text-[11px] italic text-[#706e6b]">{dueReason}</p> : null}
             </div>
           </div>
-        </aside>
-      </div>
-    </main>
+        </MiscInfoCard>
+      }
+    />
   );
 }
 

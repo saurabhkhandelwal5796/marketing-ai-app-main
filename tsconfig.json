@@ -31,7 +31,11 @@
     "**/*.jsx",
     "**/*.mts",
     "**/*.ts",
-    "**/*.tsx"
+    "**/*.tsx",
+    "../../../../AppData/Local/Temp/marketing-ai-app-next/types/**/*.ts",
+    "../../../../AppData/Local/Temp/marketing-ai-app-next/dev/types/**/*.ts",
+    "../../../../AppData/Local/Temp/marketing-ai-app-dev/.next/types/**/*.ts",
+    "../../../../AppData/Local/Temp/marketing-ai-app-dev/.next/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

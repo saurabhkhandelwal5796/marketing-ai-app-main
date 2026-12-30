@@ -1,23 +1,21 @@
 @import "tailwindcss";
 
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Geist:wght@300;400;500;600;700;800&display=swap');
-
 :root {
-  --background: #f8fafc;
-  --foreground: #111827;
+  --background: #f3f3f3;
+  --foreground: #181818;
   --card-bg: #ffffff;
-  --card-border: rgba(226, 232, 240, 0.8);
-  --primary-gradient: linear-gradient(135deg, #2563eb, #4f46e5);
-  --primary: #2563eb;
-  --secondary: #4f46e5;
-  --success: #22c55e;
-  --warning: #f59e0b;
-  --error: #ef4444;
-  --glass-bg: rgba(255, 255, 255, 0.7);
-  --glass-border: rgba(226, 232, 240, 0.4);
-  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.05);
-  --shadow-lg: 0 12px 24px rgba(0, 0, 0, 0.08);
-  --shadow-premium: 0 2px 8px rgba(0,0,0,.05), 0 12px 24px rgba(0,0,0,.08);
+  --card-border: #dddbda;
+  --primary-gradient: linear-gradient(135deg, #0176d3, #014486);
+  --primary: #0176d3;
+  --secondary: #032d60;
+  --success: #2e844a;
+  --warning: #dd7a01;
+  --error: #ba0517;
+  --glass-bg: rgba(255, 255, 255, 0.92);
+  --glass-border: #dddbda;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.06);
+  --shadow-lg: 0 4px 12px rgba(0, 0, 0, 0.1);
+  --shadow-premium: 0 2px 6px rgba(0, 0, 0, 0.08);
 }
 
 .dark {
@@ -49,56 +47,52 @@ body {
   background: var(--background);
   color: var(--foreground);
   font-family: 'Inter', 'Geist', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 400;
-  line-height: 1.6;
+  line-height: 1.45;
   max-width: 100%;
   overflow-x: hidden;
-  transition: background-color 0.3s ease, color 0.3s ease;
+  transition: background-color 0.2s ease, color 0.2s ease;
 }
 
-/* Typography Scale */
+/* Salesforce Lightning Compact Typography Scale */
 h1, .h1 {
-  font-size: 28px !important;
-  font-weight: 700 !important;
-  letter-spacing: -0.025em !important;
-  line-height: 1.25 !important;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
 }
 
 h2 {
-  font-size: 24px;
+  font-size: 17px;
   font-weight: 600;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
   line-height: 1.3;
 }
 
 h3 {
-  font-size: 20px;
+  font-size: 15px;
   font-weight: 600;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.01em;
 }
 
 .section-title {
-  font-size: 18px !important;
-  font-weight: 600 !important;
+  font-size: 15px;
+  font-weight: 600;
 }
 
 .helper-text {
-  font-size: 12px !important;
+  font-size: 12px;
 }
 
 label, .label-text, .label {
-  font-size: 13px !important;
-  font-weight: 500 !important;
+  font-size: 12px;
+  font-weight: 500;
 }
 
 th, .table-header {
-  font-size: 13px !important;
-  font-weight: 600 !important;
-}
-
-button, .btn, .btn-primary, .btn-secondary {
-  font-size: 14px !important;
+  font-size: 12px;
+  font-weight: 600;
 }
 
 
@@ -122,68 +116,62 @@ button, .btn, .btn-primary, .btn-secondary {
   box-shadow: var(--shadow-premium) !important;
 }
 
-/* Apollo & Stripe style Card styling */
+/* Salesforce Lightning Card Styling */
 .premium-card {
   background-color: var(--card-bg);
   border: 1px solid var(--card-border);
-  border-radius: 16px;
+  border-radius: 8px;
   box-shadow: var(--shadow-sm);
-  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s ease;
+  transition: box-shadow 0.15s ease, border-color 0.15s ease;
 }
 
 .premium-card:hover {
-  transform: translateY(-3px);
   box-shadow: var(--shadow-premium);
-  border-color: rgba(37, 99, 235, 0.3);
+  border-color: #0176d3;
 }
 
-/* Premium Button Styling */
+/* Salesforce Lightning Primary & Secondary Buttons */
 .btn-primary {
-  background: var(--primary-gradient) !important;
+  background: #0176d3 !important;
   color: #ffffff !important;
-  border: none !important;
+  border: 1px solid #0176d3 !important;
   font-weight: 600 !important;
-  border-radius: 12px !important;
-  padding: 8px 16px !important;
-  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.2) !important;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1) !important;
+  border-radius: 9999px !important;
+  padding: 6px 14px !important;
+  box-shadow: none !important;
+  transition: background-color 0.15s ease, border-color 0.15s ease !important;
 }
 
 .btn-primary:hover:not(:disabled) {
-  transform: translateY(-1.5px) !important;
-  box-shadow: 0 6px 20px rgba(37, 99, 235, 0.35) !important;
-  filter: brightness(1.05) !important;
+  background: #014486 !important;
+  border-color: #014486 !important;
 }
 
 .btn-primary:active:not(:disabled) {
-  transform: translateY(0) !important;
+  background: #032d60 !important;
 }
 
 .btn-primary:disabled {
   opacity: 0.5;
   cursor: not-allowed;
-  transform: none !important;
-  box-shadow: none !important;
 }
 
 .btn-secondary {
-  background: var(--card-bg) !important;
-  color: var(--foreground) !important;
-  border: 1px solid var(--card-border) !important;
+  background: #ffffff !important;
+  color: #0176d3 !important;
+  border: 1px solid #747474 !important;
   font-weight: 600 !important;
-  border-radius: 12px !important;
-  padding: 8px 16px !important;
-  box-shadow: var(--shadow-sm) !important;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1) !important;
+  border-radius: 9999px !important;
+  padding: 6px 14px !important;
+  box-shadow: none !important;
+  transition: background-color 0.15s ease !important;
 }
 
 .btn-secondary:hover:not(:disabled) {
-  transform: translateY(-1.5px) !important;
-  background-color: var(--background) !important;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05) !important;
+  background-color: #f3f3f3 !important;
 }
 
-/* Reset aggressive global button scale modifications */
+/* Crisp Salesforce hover states without bouncy layout shifts */
 .hover-lift,
 :is(
     button,
@@ -193,28 +181,14 @@ button, .btn, .btn-primary, .btn-secondary {
     [role="menuitem"],
     .cursor-pointer
   ):not(.no-hover-lift) {
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-  transform: none;
-  box-shadow: none;
-}
-
-:is(
-    button,
-    a[href],
-    [role="button"],
-    [role="tab"],
-    [role="menuitem"],
-    .cursor-pointer
-  ):not(.no-hover-lift):hover {
-  transform: translateY(-1.5px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.04);
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 /* Salesforce List View inspired Tables */
 .salesforce-table-container {
   overflow-x: auto;
-  border: 1px solid var(--card-border);
-  border-radius: 16px;
+  border: 1px solid #dddbda;
+  border-radius: 8px;
   box-shadow: var(--shadow-sm);
   background-color: var(--card-bg);
 }
@@ -223,40 +197,38 @@ button, .btn, .btn-primary, .btn-secondary {
   width: 100%;
   border-collapse: collapse;
   text-align: left;
-  font-size: 13px;
+  font-size: 12px;
 }
 
 .salesforce-table th {
-  background-color: var(--background);
-  color: var(--foreground);
+  background-color: #fafaf9;
+  color: #444444;
   font-weight: 700;
-  text-transform: uppercase;
   font-size: 11px;
-  letter-spacing: 0.05em;
-  padding: 12px 16px;
+  padding: 6px 10px;
   position: sticky;
   top: 0;
   z-index: 10;
-  border-bottom: 2px solid var(--card-border);
+  border-bottom: 1px solid #dddbda;
 }
 
 .salesforce-table td {
-  padding: 14px 16px;
-  border-bottom: 1px solid var(--card-border);
-  color: var(--foreground);
-  transition: background-color 0.15s ease;
+  padding: 6px 10px;
+  border-bottom: 1px solid #e5e5e5;
+  color: #181818;
+  transition: background-color 0.12s ease;
 }
 
 .salesforce-table tbody tr {
-  background-color: var(--card-bg);
+  background-color: #ffffff;
 }
 
 .salesforce-table tbody tr:nth-child(even) {
-  background-color: rgba(248, 250, 252, 0.4);
+  background-color: #fafaf9;
 }
 
 .salesforce-table tbody tr:hover {
-  background-color: rgba(37, 99, 235, 0.04) !important;
+  background-color: #eef4ff !important;
 }
 
 /* Shimmer Loading / Skeleton effect */
@@ -283,6 +255,7 @@ button, .btn, .btn-primary, .btn-secondary {
 
 .custom-sidebar-scroll::-webkit-scrollbar {
   width: 4px;
+  height: 3px;
 }
 
 .custom-sidebar-scroll::-webkit-scrollbar-track {

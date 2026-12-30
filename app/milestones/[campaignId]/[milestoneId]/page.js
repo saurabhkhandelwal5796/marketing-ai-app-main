@@ -1,10 +1,20 @@
 "use client";
 
 import { useEffect, useState, useRef, useCallback } from "react";
-import { useParams, useRouter } from "next/navigation";
+import Link from "next/link";
+import { useParams } from "next/navigation";
 import { useAuditUserAndPage } from "../../../../lib/useAuditPageVisit";
-import { ArrowLeft, Check, Trash2, Plus, Save, Send } from "lucide-react";
+import { Activity, ArrowLeft, Check, FileText, Flag, ListChecks, Plus, Save, Trash2 } from "lucide-react";
 import { Lightbulb, TrendingUp, AlertCircle, Target, ChevronDown, ChevronUp } from "lucide-react";
+import {
+  ChildRecordsTable,
+  LightningRecordTabs,
+  MiscInfoCard,
+  ObjectDetailLayout,
+  ParentLookupCard,
+} from "../../../../components/salesforce/ObjectPrimitives";
+import { CreateTaskModal } from "../../../../components/salesforce/CreateMilestoneTaskModals";
+import { formatDateTimeIST } from "../../../../lib/objectUtils";
 
 
 function initials(name) {
@@ -39,31 +49,10 @@ function progressBarColor(status) {
 }
 
 const STATUSES = ["Not Started", "In Progress", "Completed", "Overdue"];
-const TASK_TYPES = [
-  "Generic Task",
-  "Company Research",
-  "LinkedIn Post",
-  "Social Media Post",
-  "Blog Post",
-  "Marketing Video",
-  "Cold Email Campaign",
-  "Email Newsletter",
-  "Campaign Analysis",
-  "Sales Coordination",
-  "Research",
-  "Outreach",
-  "Content",
-  "Review",
-  "Approval",
-  "Analysis",
-  "Operations",
-  "Planning",
-];
 
 export default function MilestoneDetailPage() {
   useAuditUserAndPage("Milestones");
   const { campaignId, milestoneId } = useParams();
-  const router = useRouter();
 
   const [milestone, setMilestone] = useState(null);
   const [tasks, setTasks] = useState([]);
@@ -73,6 +62,7 @@ export default function MilestoneDetailPage() {
   const [saving, setSaving] = useState(false);
   const [savedIndicator, setSavedIndicator] = useState("");
   const [activityLog, setActivityLog] = useState([]);
+  const [createTaskModalOpen, setCreateTaskModalOpen] = useState(false);
 
   // Editable fields
   const [title, setTitle] = useState("");
@@ -88,9 +78,6 @@ const [guidanceError, setGuidanceError] = useState("");
 const [guidanceOpen, setGuidanceOpen] = useState(false);
 
 
-  // New task form
-  const [newTaskTitle, setNewTaskTitle] = useState("");
-  const [newTaskType, setNewTaskType] = useState("Generic Task");
 
   const saveTimeoutRef = useRef(null);
   const isInitialLoad = useRef(true);
@@ -291,39 +278,6 @@ const handleGetGuidance = async () => {
 };
 
 
-  // Add task
-  const handleAddTask = async () => {
-    const taskTitle = newTaskTitle.trim();
-    if (!taskTitle) return;
-
-    try {
-      const res = await fetch(`/api/milestones/${milestoneId}/tasks`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: taskTitle,
-          task_type: newTaskType,
-          assignee_id: assigneeId || null,
-          status: "Not Started",
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || "Failed to add task");
-
-      setTasks((prev) => [...prev, data.task]);
-      setNewTaskTitle("");
-      setNewTaskType("Generic Task");
-      addLog(`Task "${taskTitle}" added`);
-
-      if (data.status) setStatus(data.status);
-      if (typeof data.progress === "number") {
-        setMilestone((prev) => prev ? { ...prev, progress: data.progress, status: data.status } : prev);
-      }
-    } catch (err) {
-      setError(err?.message || "Failed to add task");
-    }
-  };
-
   // Manual save all button
   const handleSaveAll = async () => {
     setSaving(true);
@@ -372,13 +326,13 @@ const handleGetGuidance = async () => {
     return (
       <main className="min-h-screen bg-slate-50 p-6">
         <div className="mx-auto max-w-4xl space-y-4">
-          <button
-            onClick={() => router.push(`/milestones/${campaignId}`)}
+          <Link
+            href="/milestones"
             className="inline-flex items-center gap-2 text-sm font-medium text-slate-500 transition hover:text-slate-900"
           >
             <ArrowLeft size={16} />
-            Back to Campaign
-          </button>
+            Back to Milestones
+          </Link>
           <div className="rounded-2xl border border-red-200 bg-red-50 p-6 text-sm font-semibold text-red-700 shadow-sm">
             {error}
           </div>
@@ -387,84 +341,90 @@ const handleGetGuidance = async () => {
     );
   }
 
-  return (
-    <main className="min-h-screen bg-slate-50 p-6">
-      <div className="mx-auto max-w-4xl space-y-6">
-        {/* Back button */}
-        <button
-          onClick={() => router.push(`/milestones/${campaignId}`)}
-          className="inline-flex items-center gap-2 text-sm font-medium text-slate-500 transition hover:text-slate-900"
-        >
-          <ArrowLeft size={16} />
-          Back to Campaign
-        </button>
+  const parentCampaignHref = milestone?.campaign_id ? `/campaigns/${milestone.campaign_id}` : null;
 
-        {/* Header */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="flex-1 min-w-0">
-              <input
-                type="text"
-                value={title}
-                onChange={(e) => handleTitleChange(e.target.value)}
-                className="w-full text-2xl font-semibold text-slate-900 bg-transparent border-none outline-none focus:ring-0 p-0 placeholder-slate-400"
-                placeholder="Milestone title..."
-              />
-              <p className="mt-2 text-sm text-slate-500">
-                {milestone?.campaign_name || "General Campaign"}
-              </p>
+  return (
+    <>
+    <ObjectDetailLayout
+      header={
+        <section className="rounded-lg border border-[#dddbda] bg-white px-3 py-2 shadow-2xs">
+          <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#0176d3] text-white">
+                <Flag size={15} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">Milestone</span>
+                  <span className="rounded bg-[#eef4ff] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#0176d3]">
+                    {milestone?.auto_number || "MS-001"}
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  value={title}
+                  onChange={(e) => handleTitleChange(e.target.value)}
+                  className="mt-0.5 w-full border-none bg-transparent p-0 text-sm font-bold text-[#032d60] placeholder-[#706e6b] outline-none focus:ring-0"
+                  placeholder="Milestone title..."
+                />
+              </div>
             </div>
 
-            <div className="flex items-center gap-3">
-              {/* Save indicator */}
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <Link
+                href="/milestones"
+                className="inline-flex items-center gap-1 rounded-full border border-[#747474] bg-white px-3 py-1.5 text-xs font-semibold text-[#0176d3] transition hover:bg-[#f3f3f3]"
+              >
+                <ArrowLeft size={13} />
+                Back to Milestones
+              </Link>
+
               {savedIndicator && (
                 <span
-                  className={`text-xs font-medium px-2 py-1 rounded-full transition-opacity ${
+                  className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
                     savedIndicator === "Save failed"
-                      ? "bg-red-50 text-red-600"
-                      : "bg-emerald-50 text-emerald-600"
+                      ? "bg-red-50 text-[#ba0517]"
+                      : "bg-emerald-50 text-[#2e844a]"
                   }`}
                 >
                   {savedIndicator}
                 </span>
               )}
               {saving && (
-                <span className="text-xs text-slate-400 animate-pulse">Saving...</span>
+                <span className="text-xs text-[#706e6b] animate-pulse">Saving...</span>
               )}
 
-              {/* Status badge dropdown */}
               <select
                 value={status}
                 onChange={(e) => {
                   setStatus(e.target.value);
                   addLog(`Status changed to ${e.target.value}`);
                 }}
-                className={`appearance-none rounded-full border px-3 py-1 text-xs font-semibold outline-none cursor-pointer ${statusBadgeStyles(status)}`}
+                className={`cursor-pointer appearance-none rounded-full border px-3 py-1 text-xs font-semibold outline-none ${statusBadgeStyles(status)}`}
               >
                 {STATUSES.map((s) => (
                   <option key={s} value={s}>{s}</option>
                 ))}
               </select>
 
-              {/* Save button */}
               <button
                 onClick={handleSaveAll}
                 disabled={saving}
-                className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#0176d3] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-[#014486] disabled:opacity-50"
               >
-                <Save size={14} />
+                <Save size={13} />
                 Save Changes
               </button>
             </div>
           </div>
 
           {/* Progress bar */}
-          <div className="mt-6">
-            <div className="flex items-center justify-between text-sm font-medium text-slate-700 mb-2">
+          <div className="mt-3 border-t border-[#f3f3f3] pt-2.5">
+            <div className="mb-1 flex items-center justify-between text-xs font-medium text-[#444444]">
               <span>Progress</span>
               <span>{progress}% — {completedCount}/{tasks.length} tasks done</span>
             </div>
-            <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+            <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
               <div
                 className={`h-full rounded-full transition-all duration-500 ${progressBarColor(status)}`}
                 style={{ width: `${progress}%` }}
@@ -472,335 +432,406 @@ const handleGetGuidance = async () => {
             </div>
           </div>
         </section>
-
-        {/* Details Grid */}
-        <section className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Start Date</label>
-            <input
-              type="date"
-              value={startDate}
-              onChange={(e) => handleStartDateChange(e.target.value)}
-              className="mt-2 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-            />
-          </div>
-
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <label className="text-xs font-semibold uppercase tracking-wider text-slate-500">End Date</label>
-            <input
-              type="date"
-              value={endDate}
-              onChange={(e) => handleEndDateChange(e.target.value)}
-              className="mt-2 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-            />
-          </div>
-
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm md:col-span-2">
-            <label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Assignee</label>
-            <select
-              value={assigneeId}
-              onChange={(e) => handleAssigneeChange(e.target.value)}
-              className="mt-2 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-            >
-              <option value="">Unassigned</option>
-              {users.map((u) => (
-                <option key={u.id} value={u.id}>{u.name}</option>
-              ))}
-            </select>
-          </div>
-        </section>
-
-        {/* Description */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Description</label>
-          <textarea
-            value={description}
-            onChange={(e) => handleDescriptionChange(e.target.value)}
-            rows={4}
-            className="mt-3 w-full resize-none rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm leading-6 text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-            placeholder="Add a description for this milestone..."
-          />
-        </section>
-
-        {/* AI Guidance */}
-<section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-  <div className="flex items-center justify-between mb-4">
-    <div className="flex items-center gap-3">
-      <div className="flex h-10 w-10 items-center justify-center rounded-full bg-blue-100">
-        <Lightbulb className="text-blue-600" size={20} />
-      </div>
-      <div>
-        <h3 className="text-sm font-semibold uppercase tracking-wider text-slate-900">
-          AI Milestone Guidance
-        </h3>
-        <p className="text-xs text-slate-500 mt-0.5">
-          Get personalized recommendations to achieve this milestone faster
-        </p>
-      </div>
-    </div>
-
-    <button
-      onClick={handleGetGuidance}
-      disabled={guidanceLoading}
-      className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:opacity-50"
-    >
-      {guidanceLoading ? (
-        <>
-          <span className="animate-spin">⚙️</span>
-          Generating...
-        </>
-      ) : guidanceData ? (
-        <>
-          {guidanceOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-          {guidanceOpen ? "Hide" : "Show"} Guidance
-        </>
-      ) : (
-        <>
-          <Lightbulb size={16} />
-          Get AI Guidance
-        </>
-      )}
-    </button>
-  </div>
-
-  {guidanceError && (
-    <div className="mt-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">
-      {guidanceError}
-    </div>
-  )}
-
-  {guidanceOpen && guidanceData && (
-    <div className="mt-4 space-y-4 animate-in fade-in slide-in-from-top-2 duration-300">
-      {/* Overview */}
-      <div className="rounded-xl border border-blue-100 bg-blue-50/50 p-4">
-        <p className="text-sm leading-6 text-slate-700 whitespace-pre-wrap">
-          {guidanceData.guidance}
-        </p>
-      </div>
-
-      {/* Key Recommendations */}
-      <div>
-        <div className="flex items-center gap-2 mb-3">
-          <Target className="text-emerald-600" size={18} />
-          <h4 className="text-sm font-semibold text-slate-900">Key Recommendations</h4>
-        </div>
-        <div className="space-y-2">
-          {guidanceData.keyRecommendations?.map((rec, idx) => (
-            <div
-              key={idx}
-              className="flex items-start gap-3 rounded-lg border border-emerald-200 bg-emerald-50/50 p-3"
-            >
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-xs font-bold text-white">
-                {idx + 1}
-              </span>
-              <p className="text-sm text-slate-700 leading-relaxed">{rec}</p>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Action Steps */}
-      <div>
-        <div className="flex items-center gap-2 mb-3">
-          <TrendingUp className="text-blue-600" size={18} />
-          <h4 className="text-sm font-semibold text-slate-900">Action Steps</h4>
-        </div>
-        <div className="space-y-3">
-          {guidanceData.actionSteps?.map((action, idx) => (
-            <div
-              key={idx}
-              className="rounded-lg border border-slate-200 bg-white p-4"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex-1">
-                  <p className="text-sm font-semibold text-slate-900">{action.step}</p>
-                  <p className="mt-1 text-sm text-slate-600 leading-relaxed">
-                    {action.description}
-                  </p>
-                </div>
-                <span className="shrink-0 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700">
-                  {action.estimatedTime}
-                </span>
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Best Practices */}
-      <div>
-        <div className="flex items-center gap-2 mb-3">
-          <Check className="text-purple-600" size={18} />
-          <h4 className="text-sm font-semibold text-slate-900">Best Practices</h4>
-        </div>
-        <ul className="space-y-2">
-          {guidanceData.bestPractices?.map((practice, idx) => (
-            <li
-              key={idx}
-              className="flex items-start gap-2 rounded-lg border border-purple-100 bg-purple-50/50 p-3"
-            >
-              <span className="text-purple-600 mt-0.5">✓</span>
-              <p className="text-sm text-slate-700 leading-relaxed">{practice}</p>
-            </li>
-          ))}
-        </ul>
-      </div>
-
-      {/* Common Pitfalls */}
-      <div>
-        <div className="flex items-center gap-2 mb-3">
-          <AlertCircle className="text-amber-600" size={18} />
-          <h4 className="text-sm font-semibold text-slate-900">Common Pitfalls to Avoid</h4>
-        </div>
-        <ul className="space-y-2">
-          {guidanceData.commonPitfalls?.map((pitfall, idx) => (
-            <li
-              key={idx}
-              className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/50 p-3"
-            >
-              <span className="text-amber-600 mt-0.5">⚠️</span>
-              <p className="text-sm text-slate-700 leading-relaxed">{pitfall}</p>
-            </li>
-          ))}
-        </ul>
-      </div>
-
-      {/* Success Metrics */}
-      <div>
-        <div className="flex items-center gap-2 mb-3">
-          <TrendingUp className="text-indigo-600" size={18} />
-          <h4 className="text-sm font-semibold text-slate-900">Success Metrics</h4>
-        </div>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {guidanceData.successMetrics?.map((metric, idx) => (
-            <div
-              key={idx}
-              className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-3"
-            >
-              <p className="text-sm font-medium text-slate-700">{metric}</p>
-            </div>
-          ))}
-        </div>
-      </div>
-    </div>
-  )}
-</section>
-
-
-        {/* Tasks */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h3 className="text-sm font-semibold uppercase tracking-wider text-slate-500">Tasks</h3>
-              <p className="text-xs text-slate-400 mt-0.5">{completedCount}/{tasks.length} completed</p>
-            </div>
-          </div>
-
-          {tasks.length === 0 && (
-            <p className="text-sm text-slate-500 text-center py-6">No tasks yet. Add one below.</p>
-          )}
-
-          <div className="space-y-3">
-            {tasks.map((task) => {
-              const isCompleted = task.status === "Completed";
-              return (
-                <div
-                  key={task.id}
-                  className={`flex items-center gap-4 rounded-xl border p-4 transition-colors ${
-                    isCompleted
-                      ? "border-emerald-200 bg-emerald-50/30"
-                      : "border-slate-200 bg-white hover:border-slate-300"
-                  }`}
-                >
-                  {/* Task content */}
-                  <div className="flex-1 min-w-0">
-                    <p
-                      className={`text-sm font-medium transition-colors ${
-                        isCompleted ? "text-slate-400 line-through" : "text-slate-900"
-                      }`}
-                    >
-                      {task.title}
-                    </p>
-                    <div className="mt-1 flex items-center gap-2">
-                      <span className="rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
-                        {task.task_type || "Generic Task"}
-                      </span>
-                      <span className="text-[11px] text-slate-500">
-                        {task.assignee_name && task.assignee_name !== "-"
-                          ? task.assignee_name
-                          : "Unassigned"}
-                      </span>
-                    </div>
+      }
+      left={
+        <LightningRecordTabs
+          defaultTab="details"
+          tabs={[
+            {
+              id: "details",
+              label: "Details",
+              icon: FileText,
+              content: (
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <div>
+                    <label className="text-[11px] font-semibold uppercase tracking-wider text-[#706e6b]">Start Date</label>
+                    <input
+                      type="date"
+                      value={startDate}
+                      onChange={(e) => handleStartDateChange(e.target.value)}
+                      className="mt-1 w-full rounded-md border border-[#c9c9c9] bg-white px-3 py-1.5 text-xs text-[#181818] outline-none focus:border-[#0176d3]"
+                    />
                   </div>
 
-                  {/* Delete */}
-                  <button
-                    onClick={() => handleDeleteTask(task.id)}
-                    className="rounded-lg p-1.5 text-slate-400 transition hover:bg-red-50 hover:text-red-500"
-                    title="Delete task"
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
+                  <div>
+                    <label className="text-[11px] font-semibold uppercase tracking-wider text-[#706e6b]">End Date</label>
+                    <input
+                      type="date"
+                      value={endDate}
+                      onChange={(e) => handleEndDateChange(e.target.value)}
+                      className="mt-1 w-full rounded-md border border-[#c9c9c9] bg-white px-3 py-1.5 text-xs text-[#181818] outline-none focus:border-[#0176d3]"
+                    />
+                  </div>
 
-          {/* Add task */}
-          <div className="mt-5 rounded-xl border border-dashed border-slate-300 bg-slate-50/50 p-4">
-            <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-3">Add Task Manually</p>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <input
-                type="text"
-                value={newTaskTitle}
-                onChange={(e) => setNewTaskTitle(e.target.value)}
-                placeholder="Task title"
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") handleAddTask();
-                }}
-              />
-              <select
-                value={newTaskType}
-                onChange={(e) => setNewTaskType(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-              >
-                {TASK_TYPES.map((t) => (
-                  <option key={t} value={t}>{t}</option>
-                ))}
-              </select>
-            </div>
-            <button
-              type="button"
-              onClick={handleAddTask}
-              disabled={!newTaskTitle.trim()}
-              className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <Plus size={14} />
-              Add Task
-            </button>
-          </div>
-        </section>
+                  <div className="md:col-span-2">
+                    <label className="text-[11px] font-semibold uppercase tracking-wider text-[#706e6b]">Assignee</label>
+                    <select
+                      value={assigneeId}
+                      onChange={(e) => handleAssigneeChange(e.target.value)}
+                      className="mt-1 w-full rounded-md border border-[#c9c9c9] bg-white px-3 py-1.5 text-xs text-[#181818] outline-none focus:border-[#0176d3]"
+                    >
+                      <option value="">Unassigned</option>
+                      {users.map((u) => (
+                        <option key={u.id} value={u.id}>{u.name}</option>
+                      ))}
+                    </select>
+                  </div>
 
-        {/* Activity Log */}
-        {activityLog.length > 0 && (
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-3">
-              Activity Log
-            </h3>
-            <div className="space-y-2 max-h-48 overflow-y-auto">
-              {activityLog.map((entry, idx) => (
-                <div key={idx} className="flex items-center gap-3 text-xs">
-                  <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 font-medium text-slate-500">
-                    {entry.time}
-                  </span>
-                  <span className="text-slate-700">{entry.message}</span>
+                  <div className="md:col-span-2">
+                    <label className="text-[11px] font-semibold uppercase tracking-wider text-[#706e6b]">Description</label>
+                    <textarea
+                      value={description}
+                      onChange={(e) => handleDescriptionChange(e.target.value)}
+                      rows={5}
+                      className="mt-1 w-full resize-none rounded-md border border-[#c9c9c9] bg-white px-3 py-2 text-xs leading-5 text-[#181818] outline-none focus:border-[#0176d3]"
+                      placeholder="Add a description for this milestone..."
+                    />
+                  </div>
                 </div>
-              ))}
+              ),
+            },
+            {
+              id: "tasks",
+              label: "Tasks",
+              icon: ListChecks,
+              count: tasks.length,
+              content: (
+                <div className="space-y-3">
+                  <ChildRecordsTable
+                    title="Tasks"
+                    count={tasks.length}
+                    headerAction={
+                      <button
+                        type="button"
+                        onClick={() => setCreateTaskModalOpen(true)}
+                        className="inline-flex items-center gap-1 rounded-full bg-[#0176d3] px-3 py-1 text-xs font-semibold text-white transition hover:bg-[#014486]"
+                      >
+                        <Plus size={13} />
+                        New Task
+                      </button>
+                    }
+                    columns={[
+                      {
+                        key: "title",
+                        label: "Task Title",
+                        render: (t) => (
+                          <Link
+                            href={`/tasks/${encodeURIComponent(`milestone:${t.id}`)}`}
+                            className={`font-semibold hover:underline ${
+                              t.status === "Completed" ? "text-[#706e6b] line-through" : "text-[#0176d3]"
+                            }`}
+                          >
+                            {t.title}
+                          </Link>
+                        ),
+                      },
+                      {
+                        key: "created_at",
+                        label: "Created Date",
+                        render: (t) => <span className="whitespace-nowrap text-xs text-[#444444]">{formatDateTimeIST(t.created_at)}</span>,
+                      },
+                      {
+                        key: "status",
+                        label: "Status",
+                        render: (t) => (
+                          <button
+                            type="button"
+                            onClick={() => handleTaskToggle(t.id, t.status)}
+                            className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold transition ${statusBadgeStyles(t.status)}`}
+                            title="Click to toggle status"
+                          >
+                            {t.status || "Not Started"}
+                          </button>
+                        ),
+                      },
+                      {
+                        key: "auto_number",
+                        label: "Task No.",
+                        render: (t) => (
+                          <Link
+                            href={`/tasks/${encodeURIComponent(`milestone:${t.id}`)}`}
+                            className="inline-block rounded bg-[#eef4ff] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#0176d3] hover:underline"
+                          >
+                            {t.auto_number || `TSK-${String((t._idx ?? 0) + 1).padStart(3, "0")}`}
+                          </Link>
+                        ),
+                      },
+                      {
+                        key: "task_type",
+                        label: "Task Type",
+                        render: (t) => <span className="text-xs text-[#444444]">{t.task_type || "Generic Task"}</span>,
+                      },
+                      {
+                        key: "assignee_name",
+                        label: "Assignee",
+                        render: (t) => (
+                          <span className="text-xs text-[#444444]">
+                            {t.assignee_name && t.assignee_name !== "-" ? t.assignee_name : "Unassigned"}
+                          </span>
+                        ),
+                      },
+                      {
+                        key: "actions",
+                        label: "Actions",
+                        render: (t) => (
+                          <button
+                            onClick={() => handleDeleteTask(t.id)}
+                            className="rounded p-1 text-[#706e6b] transition hover:bg-red-50 hover:text-[#ba0517]"
+                            title="Delete task"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        ),
+                      },
+                    ]}
+                    rows={tasks.map((t, idx) => ({ ...t, _idx: idx, key: t.id }))}
+                    emptyText="No tasks yet. Click + New Task above to create tasks with AI or manually."
+                  />
+                </div>
+              ),
+            },
+            {
+              id: "guidance",
+              label: "AI Guidance",
+              icon: Lightbulb,
+              content: (
+                <div className="space-y-3">
+                  <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex h-8 w-8 items-center justify-center rounded-md bg-[#eef4ff] text-[#0176d3]">
+                        <Lightbulb size={16} />
+                      </div>
+                      <div>
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-[#032d60]">
+                          AI Milestone Guidance
+                        </h3>
+                        <p className="text-[11px] text-[#706e6b]">
+                          Recommendations to achieve this milestone faster
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      onClick={handleGetGuidance}
+                      disabled={guidanceLoading}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[#0176d3] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#014486] disabled:opacity-50"
+                    >
+                      {guidanceLoading ? (
+                        <>Generating...</>
+                      ) : guidanceData ? (
+                        <>
+                          {guidanceOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                          {guidanceOpen ? "Hide" : "Show"} Guidance
+                        </>
+                      ) : (
+                        <>
+                          <Lightbulb size={14} />
+                          Get AI Guidance
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {guidanceError && (
+                    <div className="rounded-md border border-red-200 bg-red-50 p-2.5 text-xs text-[#ba0517]">
+                      {guidanceError}
+                    </div>
+                  )}
+
+                  {!guidanceData && !guidanceLoading && !guidanceError ? (
+                    <div className="rounded-md border border-dashed border-[#dddbda] bg-[#fafaf9] p-6 text-center text-xs text-[#706e6b]">
+                      Click &ldquo;Get AI Guidance&rdquo; to generate tailored action steps, best practices, and success metrics for this milestone.
+                    </div>
+                  ) : null}
+
+                  {guidanceOpen && guidanceData && (
+                    <div className="space-y-3">
+                      <div className="rounded-md border border-blue-100 bg-[#eef4ff]/60 p-3">
+                        <p className="whitespace-pre-wrap text-xs leading-5 text-[#181818]">
+                          {guidanceData.guidance}
+                        </p>
+                      </div>
+
+                      <div>
+                        <div className="mb-2 flex items-center gap-1.5">
+                          <Target className="text-[#2e844a]" size={15} />
+                          <h4 className="text-xs font-semibold text-[#181818]">Key Recommendations</h4>
+                        </div>
+                        <div className="space-y-1.5">
+                          {guidanceData.keyRecommendations?.map((rec, idx) => (
+                            <div key={idx} className="flex items-start gap-2 rounded-md border border-emerald-200 bg-emerald-50/40 p-2.5">
+                              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#2e844a] text-[10px] font-bold text-white">
+                                {idx + 1}
+                              </span>
+                              <p className="text-xs text-[#181818]">{rec}</p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="mb-2 flex items-center gap-1.5">
+                          <TrendingUp className="text-[#0176d3]" size={15} />
+                          <h4 className="text-xs font-semibold text-[#181818]">Action Steps</h4>
+                        </div>
+                        <div className="space-y-2">
+                          {guidanceData.actionSteps?.map((action, idx) => (
+                            <div key={idx} className="rounded-md border border-[#dddbda] bg-white p-3">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex-1">
+                                  <p className="text-xs font-semibold text-[#181818]">{action.step}</p>
+                                  <p className="mt-0.5 text-xs text-[#444444]">{action.description}</p>
+                                </div>
+                                <span className="shrink-0 rounded-full border border-blue-200 bg-[#eef4ff] px-2 py-0.5 text-[11px] font-medium text-[#0176d3]">
+                                  {action.estimatedTime}
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="mb-2 flex items-center gap-1.5">
+                          <Check className="text-purple-600" size={15} />
+                          <h4 className="text-xs font-semibold text-[#181818]">Best Practices</h4>
+                        </div>
+                        <ul className="space-y-1.5">
+                          {guidanceData.bestPractices?.map((practice, idx) => (
+                            <li key={idx} className="flex items-start gap-2 rounded-md border border-purple-100 bg-purple-50/40 p-2.5 text-xs text-[#181818]">
+                              <span className="text-purple-600">✓</span>
+                              <span>{practice}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+
+                      <div>
+                        <div className="mb-2 flex items-center gap-1.5">
+                          <AlertCircle className="text-[#dd7a01]" size={15} />
+                          <h4 className="text-xs font-semibold text-[#181818]">Common Pitfalls to Avoid</h4>
+                        </div>
+                        <ul className="space-y-1.5">
+                          {guidanceData.commonPitfalls?.map((pitfall, idx) => (
+                            <li key={idx} className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50/40 p-2.5 text-xs text-[#181818]">
+                              <span>⚠️</span>
+                              <span>{pitfall}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+
+                      <div>
+                        <div className="mb-2 flex items-center gap-1.5">
+                          <TrendingUp className="text-indigo-600" size={15} />
+                          <h4 className="text-xs font-semibold text-[#181818]">Success Metrics</h4>
+                        </div>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          {guidanceData.successMetrics?.map((metric, idx) => (
+                            <div key={idx} className="rounded-md border border-indigo-200 bg-indigo-50/40 p-2.5 text-xs font-medium text-[#181818]">
+                              {metric}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ),
+            },
+            {
+              id: "activity",
+              label: "Activity Log",
+              icon: Activity,
+              count: activityLog.length,
+              content:
+                activityLog.length === 0 ? (
+                  <div className="rounded-md border border-dashed border-[#dddbda] bg-[#fafaf9] p-6 text-center text-xs text-[#706e6b]">
+                    No changes logged in this session yet.
+                  </div>
+                ) : (
+                  <div className="max-h-72 space-y-2 overflow-y-auto">
+                    {activityLog.map((entry, idx) => (
+                      <div key={idx} className="flex items-center gap-2 rounded-md border border-[#ecebea] bg-[#fafaf9] px-3 py-2 text-xs">
+                        <span className="shrink-0 rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-[#706e6b] border border-[#dddbda]">
+                          {entry.time}
+                        </span>
+                        <span className="text-[#181818]">{entry.message}</span>
+                      </div>
+                    ))}
+                  </div>
+                ),
+            },
+          ]}
+        />
+      }
+      right={
+        <>
+          {/* Right: Miscellaneous + Parent Record Lookup */}
+          <MiscInfoCard
+            title="Miscellaneous & Parent Lookup"
+            autoNumber={milestone?.auto_number || "MS-001"}
+            autoNumberLabel="Milestone Number"
+            createdAt={milestone?.created_at}
+            updatedAt={milestone?.updated_at}
+          >
+            <ParentLookupCard
+              label="Parent Campaign"
+              title={
+                milestone?.campaign_name && milestone.campaign_name !== "-"
+                  ? `${milestone.campaign_no ? `${milestone.campaign_no} · ` : ""}${milestone.campaign_name}`
+                  : milestone?.campaign_id
+                  ? "Open Campaign"
+                  : null
+              }
+              href={parentCampaignHref}
+              emptyText="General (No Campaign)"
+            />
+            <ParentLookupCard
+              label="Campaign Milestones Group"
+              title="View All Campaign Milestones"
+              href={`/milestones/${campaignId}`}
+            />
+            <div className="flex items-center justify-between pt-1 text-xs">
+              <span className="font-medium text-[#706e6b]">Tasks</span>
+              <span className="font-semibold text-[#181818]">{completedCount}/{tasks.length} completed</span>
             </div>
-          </section>
-        )}
-      </div>
-    </main>
+          </MiscInfoCard>
+        </>
+      }
+    />
+    <CreateTaskModal
+      open={createTaskModalOpen}
+      onClose={() => setCreateTaskModalOpen(false)}
+      campaignId={milestone?.campaign_id || null}
+      campaignName={milestone?.campaign_name && milestone.campaign_name !== "-" ? milestone.campaign_name : ""}
+      campaignDescription={description || milestone?.description || ""}
+      defaultMilestoneId={milestoneId}
+      users={users}
+      onCreated={async (created, createdList) => {
+        const items = Array.isArray(createdList) && createdList.length ? createdList : created ? [created] : [];
+        if (items.length) {
+          setTasks((prev) => [...prev, ...items]);
+          addLog(
+            items.length > 1
+              ? `${items.length} tasks added via AI`
+              : `Task "${items[0].title}" added`
+          );
+          try {
+            const res = await fetch("/api/milestones");
+            const data = await res.json();
+            const found = (data?.milestones || []).find((m) => m.id === milestoneId);
+            if (found) {
+              setMilestone(found);
+              setStatus(found.status);
+              setTasks(Array.isArray(found.tasks) ? found.tasks : []);
+            }
+          } catch {
+            // non-critical
+          }
+        }
+      }}
+    />
+    </>
   );
 }

@@ -1,180 +1,329 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import {
-  Sparkles,
-  Send,
-  Plus,
-  Search,
-  Pin,
-  Trash2,
-  Edit3,
+  AlertCircle,
+  Check,
   Copy,
-  RotateCcw,
-  Star,
-  Users,
+  Edit3,
+  FileDown,
+  FileSpreadsheet,
+  Lightbulb,
+  Link2,
   MessageSquare,
   Mic,
-  Image as ImageIcon,
-  FileText,
-  Bookmark,
+  MicOff,
+  Paperclip,
+  Pin,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Send,
   Share2,
+  Sparkles,
+  Star,
+  Trash2,
   Volume2,
-  FileDown,
-  Info,
-  Check,
-  TrendingUp,
-  Cpu,
-  Bot,
-  RefreshCw
+  VolumeX,
+  Wand2,
+  X,
 } from "lucide-react";
+import Avatar from "../../components/Avatar";
+import { ConfirmDialog } from "../../components/salesforce/ObjectPrimitives";
+import FormattedMessage from "../../components/ai-assistant/FormattedMessage";
+import {
+  BriefAnalyzerView,
+  COPILOT_EXPERTS,
+  CopyStudioView,
+  DEFAULT_STARTER_PROMPTS,
+} from "../../components/ai-assistant/CopilotStudios";
 import { getCurrentSessionId, getCurrentUserId } from "../../lib/getCurrentUserId";
+
+const STORAGE_KEY = "learning_chat_threads";
+
+function formatShortTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) {
+    return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  }
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
 
 export default function AIAssistantPage() {
   const [currentUser, setCurrentUser] = useState(null);
-  
-  // Chat threads and selection states (persists learning_chat_threads)
+  const [campaigns, setCampaigns] = useState([]);
+
+  // Threads state (persisted to learning_chat_threads for backwards compatibility)
   const [threads, setThreads] = useState([]);
   const [activeThreadId, setActiveThreadId] = useState(null);
   const [searchChatQuery, setSearchChatQuery] = useState("");
-  const [chatInput, setChatInput] = useState("");
-  const [chatLoading, setChatLoading] = useState(false);
-  
-  // Renaming chat state
+  const [sidebarFilter, setSidebarFilter] = useState("all"); // all | favorites | pinned
+
+  // Rename & delete UI states
   const [editingThreadId, setEditingThreadId] = useState(null);
   const [editingTitle, setEditingTitle] = useState("");
-  
-  // Sidebar category filter: all | favorites | experts | settings
-  const [sidebarFilter, setSidebarFilter] = useState("all");
-  
-  // Active Capability Mode: text | image | voice | pdf | agents
-  const [activeMode, setActiveMode] = useState("text");
-  
-  const assistantChatBottomRef = useRef(null);
+  const [pendingDeleteId, setPendingDeleteId] = useState(null);
 
-  // Load profile and existing chat history on mount
+  // Studio view mode: chat | studio | brief
+  const [workspaceTab, setWorkspaceTab] = useState("chat");
+
+  // Active Copilot context
+  const [selectedExpertId, setSelectedExpertId] = useState(null);
+  const [selectedCampaignId, setSelectedCampaignId] = useState("");
+  const [attachedFile, setAttachedFile] = useState(null); // { name, content }
+  const [showPromptDrawer, setShowPromptDrawer] = useState(false);
+
+  // Chat composer & feedback states
+  const [chatInput, setChatInput] = useState("");
+  const [chatLoading, setChatLoading] = useState(false);
+  const [chatError, setChatError] = useState("");
+  const [toastMsg, setToastMsg] = useState("");
+  const [copiedMsgKey, setCopiedMsgKey] = useState(null);
+  const [speakingMsgKey, setSpeakingMsgKey] = useState(null);
+  const [isListening, setIsListening] = useState(false);
+
+  const chatFeedRef = useRef(null);
+  const textareaRef = useRef(null);
+  const fileInputRef = useRef(null);
+  const recognitionRef = useRef(null);
+  const toastTimerRef = useRef(null);
+
+  const showToast = useCallback((msg) => {
+    setToastMsg(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMsg(""), 2400);
+  }, []);
+
+  // Load user profile, active CRM campaigns, and saved chat threads on mount
   useEffect(() => {
-    const fetchProfile = async () => {
+    const fetchProfileAndCampaigns = async () => {
       try {
-        const res = await fetch("/api/auth/profile");
-        const data = await res.json();
-        if (res.ok && data?.user) setCurrentUser(data.user);
+        const [profRes, campRes] = await Promise.all([
+          fetch("/api/auth/profile"),
+          fetch("/api/campaigns?limit=50"),
+        ]);
+        const [profData, campData] = await Promise.all([
+          profRes.json().catch(() => ({})),
+          campRes.json().catch(() => ({})),
+        ]);
+        if (profRes.ok && profData?.user) setCurrentUser(profData.user);
+        if (campRes.ok && Array.isArray(campData?.campaigns)) setCampaigns(campData.campaigns);
       } catch {}
     };
-    fetchProfile();
+    fetchProfileAndCampaigns();
 
     try {
-      const storedThreads = localStorage.getItem("learning_chat_threads");
+      const storedThreads = localStorage.getItem(STORAGE_KEY);
       if (storedThreads) {
         const parsed = JSON.parse(storedThreads);
-        setThreads(parsed);
-        if (parsed.length > 0) {
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setThreads(parsed);
           setActiveThreadId(parsed[0].id);
+          return;
         }
-      } else {
-        // Create initial thread if none exists
-        const initialThread = {
-          id: `thread-${Date.now()}`,
-          title: "New B2B Strategy Chat",
-          pinned: false,
-          favorite: false,
-          createdAt: new Date().toISOString(),
-          messages: []
-        };
-        setThreads([initialThread]);
-        setActiveThreadId(initialThread.id);
-        localStorage.setItem("learning_chat_threads", JSON.stringify([initialThread]));
       }
+      const initialThread = {
+        id: `thread-${Date.now()}`,
+        title: "New B2B Strategy Chat",
+        pinned: false,
+        favorite: false,
+        createdAt: new Date().toISOString(),
+        messages: [],
+      };
+      setThreads([initialThread]);
+      setActiveThreadId(initialThread.id);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify([initialThread]));
     } catch {}
   }, []);
 
-  // Save threads to local storage helper
-  const saveThreadsToLocalStorage = (updatedThreads) => {
-    setThreads(updatedThreads);
-    try {
-      localStorage.setItem("learning_chat_threads", JSON.stringify(updatedThreads));
-    } catch {}
-  };
-
-  // Auto-scroll chat area
-  const activeThread = threads.find(t => t.id === activeThreadId);
+  // Cleanup speech/timers on unmount
   useEffect(() => {
-    if (assistantChatBottomRef.current) {
-      assistantChatBottomRef.current.scrollIntoView({ behavior: "smooth" });
-    }
-  }, [activeThread?.messages, chatLoading]);
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+      try {
+        recognitionRef.current?.stop();
+      } catch {}
+    };
+  }, []);
 
-  // Thread Actions
-  const createNewThread = () => {
+  const persistThreads = useCallback((updated) => {
+    setThreads(updated);
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+    } catch {}
+  }, []);
+
+  const activeThread = useMemo(
+    () => threads.find((t) => t.id === activeThreadId) || null,
+    [threads, activeThreadId]
+  );
+
+  const selectedExpert = useMemo(
+    () => COPILOT_EXPERTS.find((e) => e.id === selectedExpertId) || null,
+    [selectedExpertId]
+  );
+
+  const selectedCampaign = useMemo(
+    () => campaigns.find((c) => c.id === selectedCampaignId) || null,
+    [campaigns, selectedCampaignId]
+  );
+
+  // Auto-scroll only the inner messages feed container when messages or loading state update
+  useEffect(() => {
+    const feed = chatFeedRef.current;
+    if (workspaceTab === "chat" && feed) {
+      feed.scrollTo({ top: feed.scrollHeight, behavior: "smooth" });
+    }
+  }, [activeThread?.messages?.length, chatLoading, workspaceTab]);
+
+  // Auto-resize composer textarea
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+  }, [chatInput]);
+
+  // Thread CRUD actions
+  const createNewThread = (opts = {}) => {
     const newThread = {
       id: `thread-${Date.now()}`,
-      title: "New B2B Strategy Chat",
+      title: opts.title || "New B2B Strategy Chat",
       pinned: false,
       favorite: false,
       createdAt: new Date().toISOString(),
-      messages: []
+      messages: [],
     };
     const updated = [newThread, ...threads];
-    saveThreadsToLocalStorage(updated);
+    persistThreads(updated);
     setActiveThreadId(newThread.id);
+    setWorkspaceTab("chat");
+    setChatError("");
+    return newThread;
   };
 
-  const deleteThread = (id, e) => {
-    e.stopPropagation();
-    const conf = window.confirm("Are you sure you want to delete this conversation?");
-    if (!conf) return;
-    const updated = threads.filter(t => t.id !== id);
-    saveThreadsToLocalStorage(updated);
-    if (activeThreadId === id) {
-      if (updated.length > 0) {
-        setActiveThreadId(updated[0].id);
-      } else {
-        setActiveThreadId(null);
-      }
+  const confirmDeleteThread = () => {
+    if (!pendingDeleteId) return;
+    const updated = threads.filter((t) => t.id !== pendingDeleteId);
+    persistThreads(updated);
+    if (activeThreadId === pendingDeleteId) {
+      setActiveThreadId(updated.length > 0 ? updated[0].id : null);
     }
+    setPendingDeleteId(null);
+    showToast("Conversation deleted");
   };
 
   const renameThread = (id, newTitle) => {
-    const updated = threads.map(t => {
-      if (t.id === id) {
-        return { ...t, title: newTitle.trim() || "Untitled Chat" };
-      }
-      return t;
-    });
-    saveThreadsToLocalStorage(updated);
+    const trimmed = String(newTitle || "").trim();
+    if (!trimmed) return;
+    const updated = threads.map((t) => (t.id === id ? { ...t, title: trimmed } : t));
+    persistThreads(updated);
   };
 
   const togglePinThread = (id, e) => {
-    e.stopPropagation();
-    const updated = threads.map(t => {
-      if (t.id === id) {
-        return { ...t, pinned: !t.pinned };
-      }
-      return t;
-    });
-    saveThreadsToLocalStorage(updated);
+    e?.stopPropagation();
+    const updated = threads.map((t) => (t.id === id ? { ...t, pinned: !t.pinned } : t));
+    persistThreads(updated);
   };
 
   const toggleFavoriteThread = (id, e) => {
-    e.stopPropagation();
-    const updated = threads.map(t => {
-      if (t.id === id) {
-        return { ...t, favorite: !t.favorite };
-      }
-      return t;
-    });
-    saveThreadsToLocalStorage(updated);
+    e?.stopPropagation();
+    const updated = threads.map((t) => (t.id === id ? { ...t, favorite: !t.favorite } : t));
+    persistThreads(updated);
   };
 
-  const copyToClipboard = (text) => {
-    navigator.clipboard.writeText(text);
-    alert("Copied to clipboard!");
+  const copyMessage = async (text, key) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedMsgKey(key);
+      setTimeout(() => setCopiedMsgKey((curr) => (curr === key ? null : curr)), 1600);
+      showToast("Copied to clipboard");
+    } catch {}
+  };
+
+  const toggleSpeakMessage = (text, key) => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      showToast("Speech playback is unavailable in this browser");
+      return;
+    }
+    if (speakingMsgKey === key) {
+      window.speechSynthesis.cancel();
+      setSpeakingMsgKey(null);
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const cleanText = String(text || "").replace(/[*#`>_]/g, "");
+    const utterance = new SpeechSynthesisUtterance(cleanText);
+    utterance.onend = () => setSpeakingMsgKey(null);
+    utterance.onerror = () => setSpeakingMsgKey(null);
+    setSpeakingMsgKey(key);
+    window.speechSynthesis.speak(utterance);
+  };
+
+  const toggleVoiceInput = () => {
+    if (typeof window === "undefined") return;
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      showToast("Voice dictation is not supported in this browser");
+      return;
+    }
+    if (isListening) {
+      try {
+        recognitionRef.current?.stop();
+      } catch {}
+      setIsListening(false);
+      return;
+    }
+    const rec = new SpeechRec();
+    rec.lang = "en-US";
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    rec.onresult = (event) => {
+      const transcript = event.results?.[0]?.[0]?.transcript || "";
+      if (transcript) {
+        setChatInput((prev) => (prev ? `${prev.trimEnd()} ${transcript}` : transcript));
+      }
+    };
+    rec.onend = () => setIsListening(false);
+    rec.onerror = () => {
+      setIsListening(false);
+      showToast("Could not capture voice input");
+    };
+    recognitionRef.current = rec;
+    setIsListening(true);
+    rec.start();
+  };
+
+  const handleAttachBriefFile = (file) => {
+    if (!file) return;
+    if (file.size > 150 * 1024) {
+      setChatError("Attached brief must be under 150 KB.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setAttachedFile({
+        name: file.name,
+        content: String(reader.result || "").slice(0, 5000),
+      });
+      showToast(`Attached ${file.name}`);
+    };
+    reader.onerror = () => setChatError("Failed to read attached file.");
+    reader.readAsText(file);
   };
 
   const exportChat = (thread) => {
-    if (!thread || thread.messages.length === 0) return;
+    if (!thread || !thread.messages?.length) return;
     const text = thread.messages
-      .map(m => `[${m.timestamp || ""}] [${m.role.toUpperCase()}]\n${m.content}\n`)
+      .map((m) => `[${m.timestamp || ""}] [${m.role.toUpperCase()}]\n${m.content}\n`)
       .join("\n");
     const blob = new Blob([text], { type: "text/plain" });
     const url = URL.createObjectURL(blob);
@@ -183,38 +332,104 @@ export default function AIAssistantPage() {
     a.download = `${thread.title.replace(/\s+/g, "_")}_transcript.txt`;
     a.click();
     URL.revokeObjectURL(url);
+    showToast("Transcript exported");
   };
 
-  // OpenAI Chat Integration
-  const handleSendChatMessage = async (overridePrompt = "") => {
-    const text = (overridePrompt || chatInput).trim();
-    if (!text || chatLoading || !activeThreadId) return;
+  const enhanceDraftPrompt = () => {
+    const trimmed = chatInput.trim();
+    if (!trimmed) {
+      setChatInput("Act as a B2B SaaS growth marketer. Target audience: [ICP]. Goal: [Pipeline/Leads]. Request: ");
+      textareaRef.current?.focus();
+      return;
+    }
+    const personaName = selectedExpert ? selectedExpert.label : "senior B2B Marketing & Sales Strategist";
+    const enhanced = `Act as a ${personaName}. ${trimmed}\n\nRequirements:\n- Include actionable steps and specific messaging hooks\n- Keep the tone executive, concise, and ready to execute`;
+    setChatInput(enhanced);
+    showToast("Prompt structured");
+  };
 
-    setChatInput("");
-    
+  // Core AI Chat request (optionally creates a new thread or overrides expert from Studios)
+  const handleSendChatMessage = async (overridePrompt = "", opts = {}) => {
+    const rawText = (overridePrompt || chatInput).trim();
+    if (!rawText || chatLoading) return;
+
+    const expertToUse =
+      (opts.expertId && COPILOT_EXPERTS.find((e) => e.id === opts.expertId)) || selectedExpert;
+    if (opts.expertId) setSelectedExpertId(opts.expertId);
+
+    // Ensure a target thread exists (or spawn a fresh one if called from Studio/empty)
+    let workingThreads = [...threads];
+    let targetThread = workingThreads.find((t) => t.id === activeThreadId);
+    if (!targetThread || opts.forceNewThread) {
+      const spawned = {
+        id: `thread-${Date.now()}`,
+        title: opts.titleHint || "New B2B Strategy Chat",
+        pinned: false,
+        favorite: false,
+        createdAt: new Date().toISOString(),
+        messages: [],
+      };
+      workingThreads = [spawned, ...workingThreads];
+      targetThread = spawned;
+      setActiveThreadId(spawned.id);
+    }
+
+    if (!overridePrompt) setChatInput("");
+    setChatError("");
+    setShowPromptDrawer(false);
+    setWorkspaceTab("chat");
+
+    // Compose enriched prompt when Campaign, Expert, or Brief file is attached
+    const contextLines = [];
+    if (expertToUse) contextLines.push(`[Persona: ${expertToUse.label} — ${expertToUse.framing}]`);
+    if (selectedCampaign) {
+      contextLines.push(
+        `[CRM Campaign Context: ${selectedCampaign.name}${
+          selectedCampaign.company ? `, Company: ${selectedCampaign.company}` : ""
+        }${selectedCampaign.goal ? `, Goal: ${selectedCampaign.goal}` : ""}${
+          selectedCampaign.status ? `, Status: ${selectedCampaign.status}` : ""
+        }]`
+      );
+    }
+    if (!overridePrompt && attachedFile?.content) {
+      contextLines.push(`[Attached Brief (${attachedFile.name}):\n${attachedFile.content}\n]`);
+    }
+
+    const displayContent = rawText;
+    const apiUserContent = contextLines.length ? `${contextLines.join("\n")}\n\n${rawText}` : rawText;
+
     const userMsg = {
       role: "user",
-      content: text,
-      timestamp: new Date().toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+      content: displayContent,
+      contextLabel: [
+        expertToUse?.label,
+        selectedCampaign ? selectedCampaign.name : null,
+        !overridePrompt && attachedFile ? attachedFile.name : null,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      timestamp: new Date().toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }),
     };
-    
-    const currentThread = threads.find(t => t.id === activeThreadId);
-    const updatedMessages = [...currentThread.messages, userMsg];
-    
-    const updatedThreads = threads.map(t => {
-      if (t.id === activeThreadId) {
-        const title = t.title === "New B2B Strategy Chat" ? (text.slice(0, 30) + (text.length > 30 ? "..." : "")) : t.title;
-        return { ...t, title, messages: updatedMessages };
-      }
-      return t;
+
+    if (!overridePrompt && attachedFile) setAttachedFile(null);
+
+    const updatedMessages = [...targetThread.messages, userMsg];
+    const updatedThreads = workingThreads.map((t) => {
+      if (t.id !== targetThread.id) return t;
+      const nextTitle =
+        opts.titleHint ||
+        (t.title === "New B2B Strategy Chat"
+          ? displayContent.slice(0, 32) + (displayContent.length > 32 ? "..." : "")
+          : t.title);
+      return { ...t, title: nextTitle, messages: updatedMessages };
     });
-    saveThreadsToLocalStorage(updatedThreads);
+    persistThreads(updatedThreads);
     setChatLoading(true);
 
-    // Audit log write
+    // Non-blocking audit log write
     try {
       const currentUserId = await getCurrentUserId();
-      await fetch("/api/audit", {
+      fetch("/api/audit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -222,243 +437,292 @@ export default function AIAssistantPage() {
           event_type: "action",
           page_name: "AI Assistant",
           action_name: "Sent AI Chat query",
-          details: text.slice(0, 100),
-          session_id: getCurrentSessionId()
-        })
-      });
+          details: displayContent.slice(0, 100),
+          session_id: getCurrentSessionId(),
+        }),
+      }).catch(() => {});
     } catch {}
 
     try {
+      const apiMessages = updatedMessages.map((m, idx) => ({
+        role: m.role,
+        content: idx === updatedMessages.length - 1 ? apiUserContent : m.content,
+      }));
       const res = await fetch("/api/learning/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: updatedMessages.map(m => ({ role: m.role, content: m.content })) })
+        body: JSON.stringify({ messages: apiMessages }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Query failed");
-      
+      if (!res.ok) throw new Error(data?.error || "Query failed");
+
       const assistantMsg = {
         role: "assistant",
         content: data.reply,
-        timestamp: new Date().toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+        timestamp: new Date().toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }),
       };
-      
-      const finalThreads = updatedThreads.map(t => {
-        if (t.id === activeThreadId) {
-          return { ...t, messages: [...updatedMessages, assistantMsg] };
-        }
-        return t;
-      });
-      saveThreadsToLocalStorage(finalThreads);
+
+      const finalThreads = updatedThreads.map((t) =>
+        t.id === targetThread.id ? { ...t, messages: [...updatedMessages, assistantMsg] } : t
+      );
+      persistThreads(finalThreads);
     } catch (e) {
-      alert("Error: " + e.message);
+      setChatError(e?.message || "Failed to generate AI response.");
     } finally {
       setChatLoading(false);
     }
   };
 
-  // Regenerate Response
+  // Regenerate the last assistant response cleanly
   const handleRegenerateResponse = async () => {
     if (chatLoading || !activeThreadId || !activeThread || activeThread.messages.length === 0) return;
-    
-    // Find the last user message
-    const userMsgs = activeThread.messages.filter(m => m.role === "user");
-    if (userMsgs.length === 0) return;
-    const lastUserPrompt = userMsgs[userMsgs.length - 1].content;
-    
-    // Remove the last assistant message if there is one
+
+    const hasUserMsg = activeThread.messages.some((m) => m.role === "user");
+    if (!hasUserMsg) return;
+
     const updatedMessages = [...activeThread.messages];
     if (updatedMessages[updatedMessages.length - 1].role === "assistant") {
       updatedMessages.pop();
     }
-    
-    const updatedThreads = threads.map(t => {
-      if (t.id === activeThreadId) {
-        return { ...t, messages: updatedMessages };
-      }
-      return t;
-    });
-    saveThreadsToLocalStorage(updatedThreads);
-    
+
+    const updatedThreads = threads.map((t) =>
+      t.id === activeThreadId ? { ...t, messages: updatedMessages } : t
+    );
+    persistThreads(updatedThreads);
+    setChatError("");
     setChatLoading(true);
-    
+
     try {
       const res = await fetch("/api/learning/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: updatedMessages.map(m => ({ role: m.role, content: m.content })) })
+        body: JSON.stringify({
+          messages: updatedMessages.map((m) => ({ role: m.role, content: m.content })),
+        }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Regeneration failed");
-      
+      if (!res.ok) throw new Error(data?.error || "Regeneration failed");
+
       const assistantMsg = {
         role: "assistant",
         content: data.reply,
-        timestamp: new Date().toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+        timestamp: new Date().toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }),
       };
-      
-      const finalThreads = updatedThreads.map(t => {
-        if (t.id === activeThreadId) {
-          return { ...t, messages: [...updatedMessages, assistantMsg] };
-        }
-        return t;
-      });
-      saveThreadsToLocalStorage(finalThreads);
+
+      const finalThreads = updatedThreads.map((t) =>
+        t.id === activeThreadId ? { ...t, messages: [...updatedMessages, assistantMsg] } : t
+      );
+      persistThreads(finalThreads);
     } catch (e) {
-      alert("Error: " + e.message);
+      setChatError(e?.message || "Regeneration failed.");
     } finally {
       setChatLoading(false);
     }
   };
 
-  // Sort and filter threads
-  const getSortedFilteredThreads = () => {
+  const favoritesCount = useMemo(() => threads.filter((t) => t.favorite).length, [threads]);
+  const pinnedCount = useMemo(() => threads.filter((t) => t.pinned).length, [threads]);
+
+  const filteredThreads = useMemo(() => {
     let list = [...threads];
-    
-    // Filter by tab type
-    if (sidebarFilter === "favorites") {
-      list = list.filter(t => t.favorite);
-    }
-    
-    // Filter by search query
+    if (sidebarFilter === "favorites") list = list.filter((t) => t.favorite);
+    else if (sidebarFilter === "pinned") list = list.filter((t) => t.pinned);
+
     const q = searchChatQuery.toLowerCase().trim();
     if (q) {
-      list = list.filter(t => t.title.toLowerCase().includes(q) || t.messages.some(m => m.content.toLowerCase().includes(q)));
+      list = list.filter(
+        (t) =>
+          String(t.title || "").toLowerCase().includes(q) ||
+          (t.messages || []).some((m) => String(m.content || "").toLowerCase().includes(q))
+      );
     }
-    
-    // Sort: pinned first, then date desc
+
     return list.sort((a, b) => {
       if (a.pinned && !b.pinned) return -1;
       if (!a.pinned && b.pinned) return 1;
-      return new Date(b.createdAt) - new Date(a.createdAt);
+      return new Date(b.createdAt || 0) - new Date(a.createdAt || 0);
     });
-  };
+  }, [threads, sidebarFilter, searchChatQuery]);
 
-  const filteredThreads = getSortedFilteredThreads();
+  const activeStarterPrompts = selectedExpert ? selectedExpert.prompts : DEFAULT_STARTER_PROMPTS;
 
   return (
-    <main className="min-h-screen bg-[#F8FAFC] text-[#111827] p-6 flex flex-col font-sans leading-relaxed">
-      
-      {/* Top Page Header */}
-      <section className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-3">
-        <div className="flex items-center gap-2">
-          <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-[#2563EB] to-[#4F46E5] flex items-center justify-center text-white shadow-md">
-            <Sparkles size={20} />
+    <main className="flex flex-col gap-2.5 bg-[#f3f3f3] p-2.5 font-sans text-[#181818] sm:p-3 lg:h-[calc(100vh-88px)] lg:overflow-hidden">
+      {/* Salesforce Lightning Object Header */}
+      <section className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-[#dddbda] bg-white px-3 py-2 shadow-2xs">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[#0176d3] text-white shadow-xs">
+            <Sparkles size={16} />
           </div>
-          <div>
-            <h1 className="text-[28px] font-bold text-slate-900 tracking-tight">AI Assistant Hub</h1>
-            <p className="text-[13px] text-slate-500 font-semibold">Your organization&apos;s custom intelligent copilot portal</p>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h1 className="truncate text-sm font-bold tracking-tight text-[#032d60]">
+                AI Assistant
+              </h1>
+              <span className="rounded-full bg-[#eef4ff] px-2 py-0.5 text-[10px] font-bold text-[#0176d3]">
+                {threads.length} {threads.length === 1 ? "Chat" : "Chats"}
+              </span>
+              {selectedExpert ? (
+                <span className="hidden items-center gap-1 rounded-full border border-[#0176d3]/30 bg-[#eef4ff] px-2 py-0.5 text-[10px] font-semibold text-[#0176d3] sm:inline-flex">
+                  {selectedExpert.label}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedExpertId(null)}
+                    className="cursor-pointer hover:text-[#032d60]"
+                    title="Clear Expert"
+                  >
+                    <X size={10} />
+                  </button>
+                </span>
+              ) : null}
+            </div>
+            <p className="truncate text-[11px] text-[#706e6b]">
+              Einstein-style B2B Marketing Copilot · Strategy, Copy Studio &amp; Brief Analysis
+            </p>
           </div>
         </div>
 
-        {/* Phase / activeMode Switcher for Future Readiness */}
-        <div className="flex bg-slate-100 p-1 rounded-xl">
-          {[
-            { id: "text", label: "Text Chat", phase: "Active" },
-            { id: "image", label: "Visual Gen", phase: "Phase 2" },
-            { id: "voice", label: "Voice Mode", phase: "Phase 3" },
-            { id: "pdf", label: "PDF Chat", phase: "Phase 4" },
-            { id: "agents", label: "Team Agents", phase: "Phase 5" }
-          ].map(mode => (
-            <button
-              key={mode.id}
-              onClick={() => setActiveMode(mode.id)}
-              className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition-all border-0 cursor-pointer flex items-center gap-1.5 ${
-                activeMode === mode.id
-                  ? "bg-white text-[#2563EB] shadow-[0_2px_8px_rgba(0,0,0,0.05)]"
-                  : "text-slate-550 hover:text-slate-800 bg-transparent"
-              }`}
-            >
-              {mode.label}
-              <span className={`text-[9px] px-1 rounded uppercase tracking-wider font-extrabold ${
-                activeMode === mode.id ? "bg-blue-100 text-blue-700" : "bg-slate-200 text-slate-500"
-              }`}>
-                {mode.phase}
-              </span>
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Studio Mode Switcher */}
+          <div className="inline-flex rounded-full border border-[#dddbda] bg-[#f3f3f3] p-0.5">
+            {[
+              { id: "chat", label: "Copilot Chat", icon: MessageSquare },
+              { id: "studio", label: "Copy Studio", icon: Wand2 },
+              { id: "brief", label: "Brief Analyzer", icon: FileSpreadsheet },
+            ].map((tab) => {
+              const Icon = tab.icon;
+              const isActive = workspaceTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setWorkspaceTab(tab.id)}
+                  className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition ${
+                    isActive
+                      ? "bg-[#0176d3] text-white shadow-2xs"
+                      : "text-[#444444] hover:text-[#0176d3]"
+                  }`}
+                >
+                  <Icon size={12} />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => createNewThread()}
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-[#0176d3] px-3.5 text-xs font-semibold text-white transition hover:bg-[#014486]"
+          >
+            <Plus size={13} />
+            New
+          </button>
         </div>
       </section>
 
-      {/* Main Workspace Grid (Sidebar + Chat Console) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch flex-1">
-        
-        {/* Left Sidebar Pane */}
-        <div className="lg:col-span-3 bg-white border border-slate-100 rounded-[16px] p-4 shadow-[0_2px_8px_rgba(0,0,0,0.05)] flex flex-col justify-between">
-          
-          <div className="space-y-4">
-            
-            {/* Header / New Chat */}
+      {/* Main Split Workspace */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-2.5 lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)]">
+        {/* Left Sidebar: Conversations & Live Copilot Personas */}
+        <aside className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-[#dddbda] bg-white shadow-2xs lg:col-span-3">
+          {/* Search + Filter Tabs */}
+          <div className="shrink-0 space-y-2 border-b border-[#dddbda] bg-[#fafaf9] p-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-[13px] font-bold text-slate-900">Conversations</span>
-              <button
-                onClick={createNewThread}
-                className="rounded-lg p-1.5 bg-[#2563EB]/10 text-[#2563EB] hover:bg-[#2563EB] hover:text-white transition border-0 cursor-pointer flex items-center justify-center"
-                title="New Chat"
-              >
-                <Plus size={16} />
-              </button>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#032d60]">
+                Conversations
+              </span>
+              <span className="text-[10px] font-medium text-[#706e6b]">
+                {filteredThreads.length} shown
+              </span>
             </div>
 
-            {/* Search Box */}
             <div className="relative">
-              <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" size={13} />
+              <Search
+                size={12}
+                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[#706e6b]"
+              />
               <input
                 type="text"
                 value={searchChatQuery}
                 onChange={(e) => setSearchChatQuery(e.target.value)}
-                placeholder="Search threads..."
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-2 text-xs text-slate-800 outline-none focus:border-slate-350 placeholder-slate-400"
+                placeholder="Search conversations..."
+                className="h-7 w-full rounded-md border border-[#c9c9c9] bg-white pl-7 pr-7 text-xs text-[#181818] placeholder-[#706e6b] outline-none focus:border-[#0176d3]"
               />
+              {searchChatQuery ? (
+                <button
+                  type="button"
+                  onClick={() => setSearchChatQuery("")}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer text-[#706e6b] hover:text-[#181818]"
+                  aria-label="Clear search"
+                >
+                  <X size={12} />
+                </button>
+              ) : null}
             </div>
 
-            {/* Sidebar filter tabs */}
-            <div className="flex border-b border-slate-100 pb-2">
-              <button
-                onClick={() => setSidebarFilter("all")}
-                className={`flex-1 text-center py-1 text-[11px] font-bold border-b-2 cursor-pointer ${
-                  sidebarFilter === "all" ? "border-[#2563EB] text-[#2563EB]" : "border-transparent text-slate-500 hover:text-slate-700"
-                }`}
-              >
-                Recent
-              </button>
-              <button
-                onClick={() => setSidebarFilter("favorites")}
-                className={`flex-1 text-center py-1 text-[11px] font-bold border-b-2 cursor-pointer ${
-                  sidebarFilter === "favorites" ? "border-[#2563EB] text-[#2563EB]" : "border-transparent text-slate-500 hover:text-slate-700"
-                }`}
-              >
-                Favorites
-              </button>
+            <div className="flex gap-1 rounded-md bg-[#ecebea]/70 p-0.5 text-[11px] font-semibold">
+              {[
+                { id: "all", label: "All", count: threads.length },
+                { id: "favorites", label: "Favorites", count: favoritesCount },
+                { id: "pinned", label: "Pinned", count: pinnedCount },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setSidebarFilter(tab.id)}
+                  className={`flex-1 cursor-pointer rounded py-1 text-center transition ${
+                    sidebarFilter === tab.id
+                      ? "bg-white font-bold text-[#0176d3] shadow-2xs"
+                      : "text-[#444444] hover:text-[#181818]"
+                  }`}
+                >
+                  {tab.label} ({tab.count})
+                </button>
+              ))}
             </div>
+          </div>
 
-            {/* Chats List */}
-            <div className="space-y-1 max-h-[32vh] overflow-y-auto pr-1">
-              {filteredThreads.length === 0 ? (
-                <p className="text-[11px] text-slate-400 italic text-center py-6">No chats found</p>
-              ) : (
-                filteredThreads.map((thread) => {
-                  const isActive = thread.id === activeThreadId;
-                  const isEditing = thread.id === editingThreadId;
-                  return (
-                    <div
-                      key={thread.id}
-                      onClick={() => {
-                        if (!isEditing) setActiveThreadId(thread.id);
-                      }}
-                      className={`p-2 rounded-xl flex items-center justify-between gap-2 cursor-pointer group transition ${
-                        isActive
-                          ? "bg-blue-50/50 border border-blue-100 text-[#2563EB] font-bold"
-                          : "border border-transparent text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-                      }`}
-                    >
-                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+          {/* Unified Scrollable Sidebar Body: Conversations + Live Copilot Personas */}
+          <div className="min-h-0 flex-1 overflow-y-auto custom-sidebar-scroll">
+            {/* Conversations List */}
+            <div className="space-y-1 p-2">
+            {filteredThreads.length === 0 ? (
+              <div className="flex flex-col items-center justify-center py-6 text-center">
+                <MessageSquare size={20} className="mb-1 text-[#c9c9c9]" />
+                <p className="text-[11px] text-[#706e6b]">No conversations match this filter</p>
+              </div>
+            ) : (
+              filteredThreads.map((thread) => {
+                const isActive = thread.id === activeThreadId && workspaceTab === "chat";
+                const isEditing = thread.id === editingThreadId;
+                const msgCount = thread.messages?.length || 0;
+
+                return (
+                  <div
+                    key={thread.id}
+                    onClick={() => {
+                      if (!isEditing) {
+                        setActiveThreadId(thread.id);
+                        setWorkspaceTab("chat");
+                        setChatError("");
+                      }
+                    }}
+                    className={`group flex cursor-pointer items-center justify-between gap-1.5 rounded-md border-l-2 px-2 py-1.5 transition ${
+                      isActive
+                        ? "border-l-[#0176d3] bg-[#eef4ff] text-[#032d60]"
+                        : "border-l-transparent text-[#181818] hover:bg-[#f3f3f3]"
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
                         {thread.pinned ? (
-                          <Pin size={11} className="text-amber-500 fill-amber-500 shrink-0" />
+                          <Pin size={11} className="shrink-0 fill-amber-500 text-amber-500" />
+                        ) : thread.favorite ? (
+                          <Star size={11} className="shrink-0 fill-amber-400 text-amber-400" />
                         ) : (
-                          <MessageSquare size={11} className="text-slate-400 shrink-0" />
+                          <MessageSquare size={11} className="shrink-0 text-[#706e6b]" />
                         )}
-                        
+
                         {isEditing ? (
                           <input
                             type="text"
@@ -472,309 +736,665 @@ export default function AIAssistantPage() {
                               if (e.key === "Enter") {
                                 renameThread(thread.id, editingTitle);
                                 setEditingThreadId(null);
+                              } else if (e.key === "Escape") {
+                                setEditingThreadId(null);
                               }
                             }}
                             autoFocus
                             onClick={(e) => e.stopPropagation()}
-                            className="bg-white border border-slate-300 text-xs text-slate-800 px-1 py-0.5 rounded outline-none w-full"
+                            className="w-full rounded border border-[#0176d3] bg-white px-1.5 py-0.5 text-xs font-medium text-[#181818] outline-none"
                           />
                         ) : (
-                          <span className="text-xs truncate select-none">{thread.title}</span>
+                          <span
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              setEditingThreadId(thread.id);
+                              setEditingTitle(thread.title);
+                            }}
+                            className={`truncate text-xs ${isActive ? "font-bold text-[#0176d3]" : "font-medium"}`}
+                          >
+                            {thread.title}
+                          </span>
                         )}
                       </div>
 
-                      <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
-                        <button
-                          onClick={(e) => toggleFavoriteThread(thread.id, e)}
-                          className="text-slate-400 hover:text-amber-400 p-0.5 bg-transparent border-0 cursor-pointer"
-                          title="Favorite"
-                        >
-                          <Star size={10} className={thread.favorite ? "fill-amber-400 text-amber-400" : ""} />
-                        </button>
-                        <button
-                          onClick={(e) => togglePinThread(thread.id, e)}
-                          className="text-slate-400 hover:text-amber-500 p-0.5 bg-transparent border-0 cursor-pointer"
-                          title="Pin to top"
-                        >
-                          <Pin size={10} className={thread.pinned ? "fill-amber-500 text-amber-500" : ""} />
-                        </button>
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setEditingThreadId(thread.id);
-                            setEditingTitle(thread.title);
-                          }}
-                          className="text-slate-400 hover:text-blue-500 p-0.5 bg-transparent border-0 cursor-pointer"
-                        >
-                          <Edit3 size={10} />
-                        </button>
-                        <button
-                          onClick={(e) => deleteThread(thread.id, e)}
-                          className="text-slate-400 hover:text-red-500 p-0.5 bg-transparent border-0 cursor-pointer"
-                        >
-                          <Trash2 size={10} />
-                        </button>
+                      <div className="mt-0.5 flex items-center gap-2 pl-4 text-[10px] text-[#706e6b]">
+                        <span>{formatShortTime(thread.createdAt)}</span>
+                        <span>·</span>
+                        <span>{msgCount} msgs</span>
                       </div>
                     </div>
-                  );
-                })
+
+                    <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                      <button
+                        type="button"
+                        onClick={(e) => toggleFavoriteThread(thread.id, e)}
+                        className="cursor-pointer rounded p-1 text-[#706e6b] hover:bg-white hover:text-amber-500"
+                        title="Favorite"
+                      >
+                        <Star size={10} className={thread.favorite ? "fill-amber-400 text-amber-400" : ""} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => togglePinThread(thread.id, e)}
+                        className="cursor-pointer rounded p-1 text-[#706e6b] hover:bg-white hover:text-amber-500"
+                        title="Pin"
+                      >
+                        <Pin size={10} className={thread.pinned ? "fill-amber-500 text-amber-500" : ""} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setEditingThreadId(thread.id);
+                          setEditingTitle(thread.title);
+                        }}
+                        className="cursor-pointer rounded p-1 text-[#706e6b] hover:bg-white hover:text-[#0176d3]"
+                        title="Rename"
+                      >
+                        <Edit3 size={10} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPendingDeleteId(thread.id);
+                        }}
+                        className="cursor-pointer rounded p-1 text-[#706e6b] hover:bg-white hover:text-[#ba0517]"
+                        title="Delete"
+                      >
+                        <Trash2 size={10} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+            </div>
+
+            {/* Live Copilot Personas */}
+            <div className="border-t border-[#dddbda] bg-[#fafaf9] p-2.5">
+            <div className="mb-1.5 flex items-center justify-between">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-[#032d60]">
+                Copilot Personas
+              </span>
+              {selectedExpertId ? (
+                <button
+                  type="button"
+                  onClick={() => setSelectedExpertId(null)}
+                  className="cursor-pointer text-[10px] font-semibold text-[#0176d3] hover:underline"
+                >
+                  Reset
+                </button>
+              ) : (
+                <span className="text-[10px] text-[#706e6b]">Select to focus</span>
               )}
             </div>
 
-          </div>
-
-          {/* Placeholders for Future AI Experts & Tools */}
-          <div className="pt-4 border-t border-slate-100 space-y-3.5 mt-4">
-            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-widest block">AI Experts &amp; Copilots</span>
-            
-            <div className="space-y-2 text-xs">
-              {[
-                { label: "Marketing Expert", badge: "Agent", icon: Bot, desc: "B2B SaaS Campaign strategies" },
-                { label: "Sales Expert", badge: "Agent", icon: Users, desc: "Objection handler, call preps" },
-                { label: "Prompt Generator", badge: "Tools", icon: Sparkles, desc: "Optimize AI prompts" },
-                { label: "LinkedIn Generator", badge: "Tools", icon: Share2, desc: "High-engagement social copy" },
-                { label: "Email Generator", badge: "Tools", icon: FileText, desc: "Cold outbound funnel templates" }
-              ].map((expert) => {
+            <div className="grid grid-cols-1 gap-1 sm:grid-cols-2 lg:grid-cols-1">
+              {COPILOT_EXPERTS.map((expert) => {
                 const Icon = expert.icon;
+                const isSelected = selectedExpertId === expert.id;
                 return (
-                  <div
-                    key={expert.label}
-                    onClick={() => alert(`Launching specialized B2B ${expert.label} Agent dashboard panel... [Coming soon in Phase 5]`)}
-                    className="p-2.5 rounded-xl border border-slate-100 bg-slate-50/50 hover:bg-slate-100/50 transition cursor-pointer flex items-center justify-between gap-2"
+                  <button
+                    key={expert.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedExpertId(isSelected ? null : expert.id);
+                      setWorkspaceTab("chat");
+                      showToast(isSelected ? "Switched to General Copilot" : `${expert.label} activated`);
+                    }}
+                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-left transition ${
+                      isSelected
+                        ? "border-[#0176d3] bg-[#eef4ff] shadow-2xs"
+                        : "border-[#dddbda] bg-white hover:border-[#0176d3]/50 hover:bg-[#f3f3f3]"
+                    }`}
                   >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <div className="h-6 w-6 rounded-lg bg-white border border-slate-200 flex items-center justify-center text-slate-500 shrink-0">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <div
+                        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded border ${
+                          isSelected
+                            ? "border-[#0176d3] bg-[#0176d3] text-white"
+                            : "border-[#dddbda] bg-[#fafaf9] text-[#0176d3]"
+                        }`}
+                      >
                         <Icon size={12} />
                       </div>
                       <div className="min-w-0">
-                        <h4 className="font-bold text-slate-800 truncate">{expert.label}</h4>
-                        <p className="text-[10px] text-slate-400 truncate mt-0.5">{expert.desc}</p>
+                        <p className="truncate text-[11px] font-semibold text-[#181818]">
+                          {expert.label}
+                        </p>
+                        <p className="truncate text-[10px] text-[#706e6b]">{expert.desc}</p>
                       </div>
                     </div>
-                    <span className="rounded bg-slate-200 px-1 py-0.5 text-[8px] font-extrabold text-slate-500 uppercase tracking-wider shrink-0">
-                      {expert.badge}
+                    <span
+                      className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider ${
+                        isSelected
+                          ? "bg-[#0176d3] text-white"
+                          : "bg-[#ecebea] text-[#444444]"
+                      }`}
+                    >
+                      {isSelected ? "Active" : expert.badge}
                     </span>
-                  </div>
+                  </button>
                 );
               })}
             </div>
+            </div>
           </div>
+        </aside>
 
-        </div>
+        {/* Right Console Pane */}
+        <section className="relative flex min-h-0 flex-col overflow-hidden rounded-lg border border-[#dddbda] bg-white shadow-2xs lg:col-span-9">
+          {/* Non-blocking Floating Toast */}
+          {toastMsg ? (
+            <div className="pointer-events-none absolute right-3 top-12 z-30 flex items-center gap-1.5 rounded-full border border-[#0176d3]/30 bg-[#032d60] px-3 py-1 text-[11px] font-semibold text-white shadow-md">
+              <Check size={12} className="text-[#4bca81]" />
+              <span>{toastMsg}</span>
+            </div>
+          ) : null}
 
-        {/* Right Main Area Console */}
-        <div className="lg:col-span-9 bg-white border border-slate-100 rounded-[16px] shadow-[0_2px_8px_rgba(0,0,0,0.05)] flex flex-col justify-between overflow-hidden relative">
-          
-          {activeMode === "text" ? (
-            activeThread ? (
-              <>
-                {/* Chat Top Banner Header */}
-                <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5 bg-slate-50/30">
-                  <div className="min-w-0">
-                    <h3 className="text-[14px] font-bold text-slate-900 truncate">{activeThread.title}</h3>
-                    <p className="text-[10px] text-slate-400 uppercase tracking-widest font-semibold mt-0.5">Active text chat session</p>
-                  </div>
-                  
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      onClick={(e) => toggleFavoriteThread(activeThread.id, e)}
-                      className={`rounded-lg border border-slate-200 bg-white p-1.5 hover:text-amber-500 transition cursor-pointer ${
-                        activeThread.favorite ? "text-amber-500 border-amber-200 bg-amber-50/20" : "text-slate-400"
-                      }`}
-                      title="Favorite Chat"
-                    >
-                      <Star size={12} className={activeThread.favorite ? "fill-amber-500" : ""} />
-                    </button>
-                    <button
-                      onClick={(e) => togglePinThread(activeThread.id, e)}
-                      className={`rounded-lg border border-slate-200 bg-white p-1.5 hover:text-amber-500 transition cursor-pointer ${
-                        activeThread.pinned ? "text-amber-500 border-amber-200 bg-amber-50/20" : "text-slate-400"
-                      }`}
-                      title="Pin Chat"
-                    >
-                      <Pin size={12} className={activeThread.pinned ? "fill-amber-500" : ""} />
-                    </button>
-                    <button
-                      onClick={() => exportChat(activeThread)}
-                      className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-400 hover:text-[#2563EB] transition cursor-pointer"
-                      title="Export Transcript (.txt)"
-                    >
-                      <FileDown size={12} />
-                    </button>
-                    <button
-                      onClick={() => deleteThread(activeThread.id, { stopPropagation: () => {} })}
-                      className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-400 hover:text-red-500 transition cursor-pointer"
-                      title="Delete Chat"
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
+          {workspaceTab === "studio" ? (
+            <CopyStudioView
+              campaigns={campaigns}
+              selectedCampaignId={selectedCampaignId}
+              onSelectCampaignId={setSelectedCampaignId}
+              loading={chatLoading}
+              onRunPrompt={(prompt, opts) =>
+                handleSendChatMessage(prompt, { ...opts, forceNewThread: true })
+              }
+            />
+          ) : workspaceTab === "brief" ? (
+            <BriefAnalyzerView
+              loading={chatLoading}
+              onRunPrompt={(prompt, opts) =>
+                handleSendChatMessage(prompt, { ...opts, forceNewThread: true })
+              }
+            />
+          ) : activeThread ? (
+            <>
+              {/* Active Thread Header & Campaign Grounding Bar */}
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#dddbda] bg-[#fafaf9] px-3.5 py-2">
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <h2 className="truncate text-sm font-bold text-[#032d60]">{activeThread.title}</h2>
+                  {selectedExpert ? (
+                    <span className="hidden shrink-0 rounded-full bg-[#eef4ff] px-2 py-0.5 text-[10px] font-bold text-[#0176d3] sm:inline-block">
+                      {selectedExpert.label}
+                    </span>
+                  ) : null}
                 </div>
 
-                {/* Messages Feed Area */}
-                <div className="flex-1 overflow-y-auto p-5 space-y-4 bg-slate-50/10 min-h-[480px]">
-                  {activeThread.messages.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center text-center h-full max-w-lg mx-auto py-12">
-                      <Sparkles size={40} className="text-[#2563EB] mb-2.5 animate-pulse" />
-                      <h4 className="text-[20px] font-semibold text-slate-900 tracking-tight">How can I assist you today?</h4>
-                      <p className="text-[13px] text-slate-500 mt-1">Select one of our verified starter chips or ask any marketing question.</p>
-                      
-                      <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full">
-                        {[
-                          "Generate a cold email for real estate.",
-                          "Explain B2B lead generation.",
-                          "Create 10 LinkedIn outreach messages.",
-                          "Generate a B2B cold call script.",
-                          "Generate 5 SaaS campaign ideas.",
-                          "Generate 10 blog content ideas."
-                        ].map((promptText) => (
-                          <button
-                            key={promptText}
-                            onClick={() => handleSendChatMessage(promptText)}
-                            className="p-3.5 text-left rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-[11px] text-slate-700 hover:text-slate-900 font-semibold transition leading-relaxed cursor-pointer hover:-translate-y-0.5 shadow-xs"
-                          >
-                            &ldquo;{promptText}&rdquo;
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  ) : (
-                    activeThread.messages.map((msg, index) => (
-                      <div
-                        key={index}
-                        className={`flex flex-col max-w-[85%] rounded-2xl px-4 py-2.5 text-xs shadow-xs leading-relaxed ${
-                          msg.role === "user"
-                            ? "bg-[#2563EB] text-white self-end ml-auto rounded-tr-none"
-                            : "bg-slate-100 text-slate-800 mr-auto rounded-tl-none border border-slate-150 relative group"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-4 mb-1">
-                          <span className="text-[9px] font-bold uppercase tracking-widest opacity-60">
-                            {msg.role === "user" ? "You" : "AI Assistant"}
-                          </span>
-                          <span className="text-[9px] opacity-50">{msg.timestamp || ""}</span>
-                        </div>
-                        <p className="whitespace-pre-line font-medium">{msg.content}</p>
-                        
-                        {msg.role === "assistant" && (
-                          <div className="absolute right-2 top-2 opacity-0 group-hover:opacity-100 hover:opacity-100 transition flex items-center gap-1">
-                            <button
-                              onClick={() => copyToClipboard(msg.content)}
-                              className="p-1 rounded bg-white border border-slate-200 text-slate-500 hover:text-[#2563EB] cursor-pointer"
-                              title="Copy response"
-                            >
-                              <Copy size={11} />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    ))
-                  )}
-                  {chatLoading && (
-                    <div className="bg-slate-100 text-slate-800 mr-auto rounded-2xl rounded-tl-none px-4 py-3 text-xs max-w-[85%] border border-slate-200 flex items-center gap-2">
-                      <RefreshCw className="animate-spin text-[#2563EB] shrink-0" size={13} />
-                      <span className="font-semibold text-slate-500">Copilot is composing response...</span>
-                    </div>
-                  )}
-                  <div ref={assistantChatBottomRef} />
-                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {/* Optional CRM Campaign Context Selector */}
+                  <div className="relative flex items-center">
+                    <Link2 size={12} className="pointer-events-none absolute left-2 text-[#0176d3]" />
+                    <select
+                      value={selectedCampaignId}
+                      onChange={(e) => setSelectedCampaignId(e.target.value)}
+                      aria-label="Campaign context"
+                      className="h-7 max-w-[190px] rounded-md border border-[#c9c9c9] bg-white pl-6 pr-2 text-[11px] font-medium text-[#181818] outline-none focus:border-[#0176d3]"
+                    >
+                      <option value="">All Campaigns (No context)</option>
+                      {campaigns.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.campaign_no ? `C-${String(c.campaign_no).padStart(3, "0")} · ` : ""}
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
-                {/* Footer Input Area */}
-                <div className="border-t border-slate-200 p-4 bg-white space-y-3">
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      handleSendChatMessage();
-                    }}
-                    className="flex gap-2"
+                  <button
+                    type="button"
+                    onClick={(e) => toggleFavoriteThread(activeThread.id, e)}
+                    className={`cursor-pointer rounded-md border p-1.5 transition ${
+                      activeThread.favorite
+                        ? "border-amber-300 bg-amber-50 text-amber-500"
+                        : "border-[#dddbda] bg-white text-[#706e6b] hover:text-amber-500"
+                    }`}
+                    title="Favorite Conversation"
                   >
-                    <input
-                      type="text"
-                      value={chatInput}
-                      onChange={(e) => setChatInput(e.target.value)}
-                      placeholder="Type your sales, marketing, or strategy prompt..."
-                      disabled={chatLoading}
-                      className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-800 outline-none focus:border-slate-350 disabled:opacity-50"
-                    />
-                    
-                    {activeThread.messages.length > 0 && (
+                    <Star size={12} className={activeThread.favorite ? "fill-amber-400" : ""} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => togglePinThread(activeThread.id, e)}
+                    className={`cursor-pointer rounded-md border p-1.5 transition ${
+                      activeThread.pinned
+                        ? "border-amber-300 bg-amber-50 text-amber-500"
+                        : "border-[#dddbda] bg-white text-[#706e6b] hover:text-amber-500"
+                    }`}
+                    title="Pin Conversation"
+                  >
+                    <Pin size={12} className={activeThread.pinned ? "fill-amber-500" : ""} />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!activeThread.messages?.length}
+                    onClick={() => exportChat(activeThread)}
+                    className="cursor-pointer rounded-md border border-[#dddbda] bg-white p-1.5 text-[#706e6b] transition hover:text-[#0176d3] disabled:cursor-not-allowed disabled:opacity-45"
+                    title="Export Transcript (.txt)"
+                  >
+                    <FileDown size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingDeleteId(activeThread.id)}
+                    className="cursor-pointer rounded-md border border-[#dddbda] bg-white p-1.5 text-[#706e6b] transition hover:text-[#ba0517]"
+                    title="Delete Conversation"
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Scrollable Messages Feed */}
+              <div
+                ref={chatFeedRef}
+                className="min-h-[260px] flex-1 space-y-3 overflow-y-auto bg-[#fafaf9]/70 p-3.5 lg:min-h-0 custom-sidebar-scroll"
+              >
+                {activeThread.messages.length === 0 ? (
+                  <div className="mx-auto flex h-full max-w-2xl flex-col items-center justify-center py-4 text-center">
+                    <div className="mb-2 flex h-11 w-11 items-center justify-center rounded-full border border-[#0176d3]/20 bg-[#eef4ff] text-[#0176d3]">
+                      <Sparkles size={22} />
+                    </div>
+                    <h3 className="text-sm font-bold text-[#032d60]">
+                      {selectedExpert
+                        ? `${selectedExpert.label} Ready`
+                        : "How can AI Copilot help with your campaign today?"}
+                    </h3>
+                    <p className="mt-1 max-w-md text-xs text-[#706e6b]">
+                      {selectedExpert
+                        ? selectedExpert.desc
+                        : "Pick a quick prompt below, attach a brief, or link an active CRM campaign above."}
+                    </p>
+
+                    <div className="mt-4 grid w-full grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                      {activeStarterPrompts.map((item) => (
+                        <button
+                          key={item.text}
+                          type="button"
+                          onClick={() => handleSendChatMessage(item.text)}
+                          className="group flex cursor-pointer flex-col justify-between rounded-lg border border-[#dddbda] bg-white p-2.5 text-left transition hover:border-[#0176d3] hover:bg-[#eef4ff]/60"
+                        >
+                          <span className="mb-1 inline-block w-fit rounded bg-[#eef4ff] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-[#0176d3]">
+                            {item.category}
+                          </span>
+                          <span className="text-xs font-medium leading-snug text-[#181818] group-hover:text-[#032d60]">
+                            {item.text}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  activeThread.messages.map((msg, index) => {
+                    const msgKey = `${activeThread.id}-${index}`;
+                    const isUser = msg.role === "user";
+                    const isCopied = copiedMsgKey === msgKey;
+                    const isSpeaking = speakingMsgKey === msgKey;
+
+                    return (
+                      <div
+                        key={msgKey}
+                        className={`flex items-start gap-2.5 ${isUser ? "flex-row-reverse" : "flex-row"}`}
+                      >
+                        <div className="mt-0.5 shrink-0">
+                          {isUser ? (
+                            <Avatar
+                              name={currentUser?.name || "You"}
+                              imageUrl={currentUser?.avatar_url || currentUser?.image}
+                              size="sm"
+                            />
+                          ) : (
+                            <div className="flex h-6 w-6 items-center justify-center rounded-full bg-[#0176d3] text-white">
+                              <Sparkles size={12} />
+                            </div>
+                          )}
+                        </div>
+
+                        <div
+                          className={`group relative max-w-[84%] rounded-lg px-3.5 py-2.5 shadow-2xs ${
+                            isUser
+                              ? "bg-[#0176d3] text-white"
+                              : "border border-[#dddbda] bg-white text-[#181818]"
+                          }`}
+                        >
+                          <div className="mb-1 flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`text-[10px] font-bold uppercase tracking-wider ${
+                                  isUser ? "text-blue-100" : "text-[#032d60]"
+                                }`}
+                              >
+                                {isUser ? currentUser?.name || "You" : "AI Copilot"}
+                              </span>
+                              {msg.contextLabel ? (
+                                <span
+                                  className={`rounded px-1.5 py-0.5 text-[9px] font-medium ${
+                                    isUser
+                                      ? "bg-white/15 text-white"
+                                      : "bg-[#eef4ff] text-[#0176d3]"
+                                  }`}
+                                >
+                                  {msg.contextLabel}
+                                </span>
+                              ) : null}
+                            </div>
+                            <span className={`text-[10px] ${isUser ? "text-blue-100" : "text-[#706e6b]"}`}>
+                              {msg.timestamp || ""}
+                            </span>
+                          </div>
+
+                          <FormattedMessage content={msg.content} isUser={isUser} />
+
+                          {!isUser ? (
+                            <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-[#f3f3f3] pt-1.5">
+                              <button
+                                type="button"
+                                onClick={() => copyMessage(msg.content, msgKey)}
+                                className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#dddbda] bg-[#fafaf9] px-2 py-0.5 text-[10px] font-semibold text-[#444444] transition hover:border-[#0176d3] hover:text-[#0176d3]"
+                              >
+                                {isCopied ? <Check size={10} className="text-[#2e844a]" /> : <Copy size={10} />}
+                                {isCopied ? "Copied" : "Copy"}
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => toggleSpeakMessage(msg.content, msgKey)}
+                                className={`inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-semibold transition ${
+                                  isSpeaking
+                                    ? "border-[#0176d3] bg-[#eef4ff] text-[#0176d3]"
+                                    : "border-[#dddbda] bg-[#fafaf9] text-[#444444] hover:border-[#0176d3] hover:text-[#0176d3]"
+                                }`}
+                              >
+                                {isSpeaking ? <VolumeX size={10} /> : <Volume2 size={10} />}
+                                {isSpeaking ? "Stop" : "Listen"}
+                              </button>
+
+                              <Link
+                                href="/create-post"
+                                onClick={() => copyMessage(msg.content, msgKey)}
+                                className="inline-flex items-center gap-1 rounded border border-[#dddbda] bg-[#fafaf9] px-2 py-0.5 text-[10px] font-semibold text-[#0176d3] transition hover:bg-[#eef4ff]"
+                                title="Copies content & opens Create & Post"
+                              >
+                                <Share2 size={10} />
+                                Use in Create &amp; Post
+                              </Link>
+                            </div>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+
+                {chatLoading ? (
+                  <div className="flex items-start gap-2.5">
+                    <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#0176d3] text-white">
+                      <RefreshCw size={12} className="animate-spin" />
+                    </div>
+                    <div className="flex items-center gap-2 rounded-lg border border-[#dddbda] bg-white px-3.5 py-2.5 text-xs shadow-2xs">
+                      <span className="font-semibold text-[#032d60]">Copilot is drafting a response...</span>
+                    </div>
+                  </div>
+                ) : null}
+
+                {chatError ? (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-[#ba0517]">
+                    <div className="flex items-center gap-2">
+                      <AlertCircle size={14} className="shrink-0" />
+                      <span>{chatError}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={handleRegenerateResponse}
-                        disabled={chatLoading}
-                        className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-3 text-slate-500 transition hover:text-[#2563EB] flex items-center justify-center cursor-pointer disabled:opacity-50"
-                        title="Regenerate Last Response"
+                        className="cursor-pointer rounded border border-red-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-[#ba0517] hover:bg-red-50"
                       >
-                        <RotateCcw size={13} />
+                        Retry
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        onClick={() => setChatError("")}
+                        className="cursor-pointer p-0.5 text-[#ba0517]"
+                        aria-label="Dismiss error"
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
 
+                <div aria-hidden="true" />
+              </div>
+
+              {/* Optional Toggleable Prompt Ideas Strip */}
+              {showPromptDrawer && activeThread.messages.length > 0 ? (
+                <div className="shrink-0 border-t border-[#dddbda] bg-[#fafaf9] px-3 py-2">
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-[#032d60]">
+                      Quick Follow-up Prompts
+                    </span>
                     <button
-                      type="submit"
-                      disabled={chatLoading || !chatInput.trim()}
-                      className="rounded-xl bg-[#2563EB] hover:bg-[#1d4ed8] px-4 text-white transition disabled:opacity-55 active:scale-95 flex items-center justify-center cursor-pointer border-0 shadow-sm"
+                      type="button"
+                      onClick={() => setShowPromptDrawer(false)}
+                      className="cursor-pointer text-[#706e6b] hover:text-[#181818]"
                     >
-                      <Send size={13} />
+                      <X size={12} />
                     </button>
-                  </form>
-                  <p className="text-[11px] text-slate-400 text-center font-semibold">
-                    Marketing AI Assistant leverages proxy models. Verify outputs before running ad budgets.
-                  </p>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      "Make this shorter and punchier.",
+                      "Turn this into a 5-part LinkedIn post.",
+                      "Write 3 high-open-rate email subject lines for this.",
+                      "Convert this into campaign milestones and tasks.",
+                      ...activeStarterPrompts.slice(0, 2).map((p) => p.text),
+                    ].map((prompt) => (
+                      <button
+                        key={prompt}
+                        type="button"
+                        onClick={() => {
+                          setChatInput(prompt);
+                          setShowPromptDrawer(false);
+                          textareaRef.current?.focus();
+                        }}
+                        className="cursor-pointer rounded-full border border-[#dddbda] bg-white px-2.5 py-1 text-[11px] font-medium text-[#181818] transition hover:border-[#0176d3] hover:bg-[#eef4ff] hover:text-[#0176d3]"
+                      >
+                        {prompt}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </>
-            ) : (
-              <div className="flex-1 flex items-center justify-center text-slate-400 py-12">
-                <p className="text-xs font-semibold">Select or create a conversation thread from the sidebar</p>
+              ) : null}
+
+              {/* Multi-line Copilot Composer Footer */}
+              <div className="shrink-0 border-t border-[#dddbda] bg-white p-2.5">
+                {/* Active Context Chips */}
+                {(selectedExpert || selectedCampaign || attachedFile) ? (
+                  <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                    {selectedExpert ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[#eef4ff] px-2.5 py-0.5 text-[10px] font-semibold text-[#0176d3]">
+                        Persona: {selectedExpert.label}
+                        <button
+                          type="button"
+                          onClick={() => setSelectedExpertId(null)}
+                          className="cursor-pointer hover:text-[#032d60]"
+                        >
+                          <X size={10} />
+                        </button>
+                      </span>
+                    ) : null}
+                    {selectedCampaign ? (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-[#dddbda] bg-[#fafaf9] px-2.5 py-0.5 text-[10px] font-semibold text-[#032d60]">
+                        Campaign: {selectedCampaign.name}
+                        <button
+                          type="button"
+                          onClick={() => setSelectedCampaignId("")}
+                          className="cursor-pointer text-[#706e6b] hover:text-[#ba0517]"
+                        >
+                          <X size={10} />
+                        </button>
+                      </span>
+                    ) : null}
+                    {attachedFile ? (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-[#0176d3]/30 bg-[#eef4ff] px-2.5 py-0.5 text-[10px] font-semibold text-[#032d60]">
+                        <Paperclip size={10} className="text-[#0176d3]" />
+                        {attachedFile.name}
+                        <button
+                          type="button"
+                          onClick={() => setAttachedFile(null)}
+                          className="cursor-pointer text-[#706e6b] hover:text-[#ba0517]"
+                        >
+                          <X size={10} />
+                        </button>
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleSendChatMessage();
+                  }}
+                  className="rounded-lg border border-[#c9c9c9] bg-[#fafaf9]/40 p-2 focus-within:border-[#0176d3] focus-within:bg-white"
+                >
+                  <textarea
+                    ref={textareaRef}
+                    rows={1}
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        handleSendChatMessage();
+                      }
+                    }}
+                    placeholder="Ask AI Copilot anything... (Enter to send, Shift+Enter for new line)"
+                    disabled={chatLoading}
+                    className="max-h-32 w-full resize-none bg-transparent text-xs leading-relaxed text-[#181818] placeholder-[#706e6b] outline-none disabled:opacity-50"
+                  />
+
+                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#ecebea] pt-1.5">
+                    <div className="flex flex-wrap items-center gap-1">
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept=".txt,.md,.csv,.json"
+                        className="hidden"
+                        onChange={(e) => {
+                          handleAttachBriefFile(e.target.files?.[0]);
+                          e.target.value = "";
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-[#444444] transition hover:bg-[#f3f3f3] hover:text-[#0176d3]"
+                        title="Attach brief or CSV context"
+                      >
+                        <Paperclip size={12} />
+                        <span className="hidden sm:inline">Attach Brief</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={toggleVoiceInput}
+                        className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium transition ${
+                          isListening
+                            ? "bg-red-50 text-[#ba0517]"
+                            : "text-[#444444] hover:bg-[#f3f3f3] hover:text-[#0176d3]"
+                        }`}
+                        title={isListening ? "Stop voice dictation" : "Dictate prompt by voice"}
+                      >
+                        {isListening ? <MicOff size={12} /> : <Mic size={12} />}
+                        <span className="hidden sm:inline">{isListening ? "Listening..." : "Voice"}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={enhanceDraftPrompt}
+                        className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-[#444444] transition hover:bg-[#f3f3f3] hover:text-[#0176d3]"
+                        title="Structure draft into an expert prompt"
+                      >
+                        <Wand2 size={12} />
+                        <span className="hidden sm:inline">Enhance</span>
+                      </button>
+
+                      {activeThread.messages.length > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => setShowPromptDrawer((v) => !v)}
+                          className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium transition ${
+                            showPromptDrawer
+                              ? "bg-[#eef4ff] text-[#0176d3]"
+                              : "text-[#444444] hover:bg-[#f3f3f3] hover:text-[#0176d3]"
+                          }`}
+                        >
+                          <Lightbulb size={12} />
+                          <span className="hidden sm:inline">Prompts</span>
+                        </button>
+                      ) : null}
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      {activeThread.messages.length > 0 ? (
+                        <button
+                          type="button"
+                          onClick={handleRegenerateResponse}
+                          disabled={chatLoading}
+                          className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-[#747474] bg-white px-2.5 text-[11px] font-semibold text-[#444444] transition hover:bg-[#f3f3f3] hover:text-[#0176d3] disabled:opacity-50"
+                          title="Regenerate Last Response"
+                        >
+                          <RotateCcw size={11} />
+                          <span className="hidden sm:inline">Regenerate</span>
+                        </button>
+                      ) : null}
+
+                      <button
+                        type="submit"
+                        disabled={chatLoading || !chatInput.trim()}
+                        className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full bg-[#0176d3] px-3.5 text-xs font-semibold text-white transition hover:bg-[#014486] disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Send size={12} />
+                        <span>Send</span>
+                      </button>
+                    </div>
+                  </div>
+                </form>
               </div>
-            )
+            </>
           ) : (
-            /* Premium Future Mode Roadmap placeholder rendering */
-            <div className="flex-1 p-8 flex flex-col items-center justify-center text-center max-w-lg mx-auto py-16 animate-fadeIn">
-              <div className="h-16 w-16 rounded-full bg-gradient-to-br from-indigo-100 to-blue-100 text-[#2563EB] flex items-center justify-center mb-4 border border-indigo-200/50 shadow-sm animate-bounce">
-                {activeMode === "image" && <ImageIcon size={28} />}
-                {activeMode === "voice" && <Mic size={28} />}
-                {activeMode === "pdf" && <FileText size={28} />}
-                {activeMode === "agents" && <Cpu size={28} />}
-              </div>
-
-              <span className="rounded bg-indigo-500/10 px-2.5 py-1 text-xs font-extrabold text-[#4F46E5] uppercase tracking-wider block mb-2">
-                Roadmap {activeMode === "image" ? "Phase 2" : activeMode === "voice" ? "Phase 3" : activeMode === "pdf" ? "Phase 4" : "Phase 5"}
-              </span>
-
-              <h2 className="text-2xl font-bold text-slate-900 tracking-tight">
-                {activeMode === "image" && "Visual Ad Copy & Image Generation"}
-                {activeMode === "voice" && "Voice Call AI Script Assistant"}
-                {activeMode === "pdf" && "B2B Document Analysis & Chat"}
-                {activeMode === "agents" && "Distributed B2B Marketing Agents"}
-              </h2>
-
-              <p className="text-[13px] text-slate-500 mt-2.5 leading-relaxed">
-                {activeMode === "image" && "Create high-converting campaign ad visuals, social graphics, and custom B2B landing banner drafts dynamically directly within your chat console."}
-                {activeMode === "voice" && "Speak directly with your coaching avatar. Conduct live mock cold call training sessions or listen back to generated pitch audio tracks."}
-                {activeMode === "pdf" && "Upload B2B whitepapers, reports, leads CSV spreadsheets, or client briefings. Ask the AI assistant to summarize statistics and draft strategy items."}
-                {activeMode === "agents" && "Deploy autonomous bots that coordinate campaigns, manage WhatsApp drip campaigns, and analyze CRM pipeline statistics simultaneously."}
+            <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+              <Sparkles size={28} className="mb-2 text-[#0176d3]" />
+              <p className="text-sm font-bold text-[#032d60]">No Active Conversation</p>
+              <p className="mt-1 text-xs text-[#706e6b]">
+                Select a conversation on the left or start a fresh thread.
               </p>
-
-              <div className="mt-6 p-4 rounded-xl border border-slate-100 bg-slate-50 text-[12px] text-slate-600 leading-normal flex items-start gap-2 max-w-md">
-                <Info size={14} className="text-[#2563EB] shrink-0 mt-0.5" />
-                <span>
-                  Our engineering team is actively building this integration. The interface will activate automatically in the next platform release.
-                </span>
-              </div>
-
               <button
-                onClick={() => setActiveMode("text")}
-                className="mt-8 px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold transition text-xs border-0 cursor-pointer active:scale-95"
+                type="button"
+                onClick={() => createNewThread()}
+                className="mt-4 inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-[#0176d3] px-4 text-xs font-semibold text-white transition hover:bg-[#014486]"
               >
-                Return to Text Chat Workspace
+                <Plus size={13} />
+                New Conversation
               </button>
             </div>
           )}
-
-        </div>
-
+        </section>
       </div>
 
+      <ConfirmDialog
+        open={Boolean(pendingDeleteId)}
+        title="Delete Conversation"
+        message="This will permanently delete this AI Assistant thread from your local history. Do you want to continue?"
+        confirmLabel="Delete"
+        tone="danger"
+        onConfirm={confirmDeleteThread}
+        onCancel={() => setPendingDeleteId(null)}
+      />
     </main>
   );
 }

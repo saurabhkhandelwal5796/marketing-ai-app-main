@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getSupabaseServerClient } from "../../../../lib/supabaseServer";
 import { getSessionFromCookies } from "../../../../lib/authSession";
+import { computeAutoNumberMap } from "../../../../lib/objectUtils";
 
 function normalizeCaseStudies(input) {
   if (!Array.isArray(input)) return [];
@@ -29,7 +30,15 @@ export async function GET(_req, { params }) {
       .maybeSingle();
     if (error) throw new Error(error.message);
     if (!data) return NextResponse.json({ error: "Template not found." }, { status: 404 });
-    return NextResponse.json({ template: data });
+    const { data: allIds } = await supabase.from("email_templates").select("id,created_at");
+    const numMap = computeAutoNumberMap(allIds || [data], "ET", 3);
+    return NextResponse.json({
+      template: {
+        ...data,
+        auto_number: numMap.get(String(data.id)) || "ET-001",
+        status: Array.isArray(data.case_studies) && data.case_studies.length > 0 ? "With Attachments" : "Active",
+      },
+    });
   } catch (e) {
     return NextResponse.json({ error: e?.message || "Failed to fetch template." }, { status: 500 });
   }

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { signIn } from "next-auth/react";
+import { getClientSession } from "../../lib/sessionClient";
 import {
   BriefcaseBusiness,
   Camera,
@@ -896,9 +897,8 @@ export default function CreatePostPage({ initialInput = "", embedded = false }) 
 
  //Added
   useEffect(() => {
-  fetch("/api/auth/session")
-    .then((r) => r.json())
-    .then((d) => { if (d?.user) setCurrentUser(d.user); })
+  getClientSession()
+    .then((user) => { if (user) setCurrentUser(user); })
     .catch(() => {});
 }, []);
 
@@ -2129,36 +2129,31 @@ if (useTemplate && emailSelected && selectedTemplateId) {
   };
 
   return (
-    <main className="min-h-full bg-[#F8FAFC] p-4 lg:p-6">
-      {/* Salesforce + HubSpot Inspired Sticky Top Navigation Bar */}
-      <div className="sticky top-0 z-30 mx-auto max-w-[1400px] mb-4 rounded-2xl border border-slate-200/90 bg-white/95 backdrop-blur-md p-3.5 shadow-2xs transition-all">
-        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs">
-              <Sparkles className="h-5 w-5" />
+    <main className="min-h-full bg-[#f3f3f3] p-2.5 sm:p-3">
+      {/* Salesforce Lightning Sticky Header Bar */}
+      <div className="sticky top-0 z-30 mb-2.5 w-full rounded-lg border border-[#dddbda] bg-white px-3 py-2 shadow-2xs transition-all">
+        <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
+          <div className="flex items-center gap-2">
+            <div className="flex h-7 w-7 items-center justify-center rounded-md bg-[#0176d3] text-white">
+              <Sparkles className="h-3.5 w-3.5" />
             </div>
-            <div>
-              <h1 className="text-lg font-black text-slate-900 tracking-tight flex items-center gap-2">
-                Create & Post Content
-                <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-extrabold text-indigo-700 ring-1 ring-indigo-200">AI Studio</span>
-              </h1>
-              <p className="text-[11px] text-slate-500 font-medium">
-                Multi-channel campaign generation, automated email dispatch, and social posting.
-              </p>
-            </div>
+            <h1 className="flex items-center gap-2 text-sm font-bold tracking-tight text-[#032d60]">
+              Create & Post Content
+              <span className="rounded bg-[#eef4ff] px-1.5 py-0.5 text-[10px] font-bold text-[#0176d3]">AI Studio</span>
+            </h1>
           </div>
           
           {/* Horizontal Top Navigation Bar */}
-          <nav className="flex items-center gap-2 overflow-x-auto pb-1 md:pb-0 scrollbar-hide">
+          <nav className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-hide md:pb-0">
             {/* 1. Connected Accounts */}
             <button
               type="button"
               onClick={() => setShowConnectedAccountsModal(true)}
-              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-indigo-50/60 hover:border-indigo-300 text-slate-800 px-3.5 py-2 text-xs font-extrabold transition-all shadow-2xs cursor-pointer hover:scale-[1.02]"
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[#dddbda] bg-white px-3 text-xs font-semibold text-[#181818] transition hover:border-[#0176d3] hover:bg-[#f3f3f3]"
             >
-              <Users size={14} className="text-indigo-600" />
+              <Users size={13} className="text-[#0176d3]" />
               <span>Connected Accounts</span>
-              <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-extrabold text-indigo-700">
+              <span className="rounded bg-[#eef4ff] px-1.5 py-0.5 text-[10px] font-bold text-[#0176d3]">
                 {[gmailConnected, outlookConnected, linkedinConnected, instagramConnected, facebookConnected].filter(Boolean).length}/5
               </span>
             </button>
@@ -2167,11 +2162,11 @@ if (useTemplate && emailSelected && selectedTemplateId) {
             <button
               type="button"
               onClick={() => setShowHistoryModal(true)}
-              className="inline-flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 px-3.5 py-2 text-xs font-bold transition-all shadow-2xs cursor-pointer hover:scale-[1.02]"
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[#dddbda] bg-white px-3 text-xs font-semibold text-[#0176d3] transition hover:bg-[#eef4ff]"
             >
-              <History size={14} />
+              <History size={13} />
               <span>Campaign & Post History</span>
-              <span className="rounded-full bg-indigo-200/80 px-2 py-0.5 text-[10px] font-extrabold text-indigo-800">
+              <span className="rounded bg-[#eef4ff] px-1.5 py-0.5 text-[10px] font-bold text-[#0176d3]">
                 {emailHistoryList.length}
               </span>
             </button>
@@ -2180,9 +2175,9 @@ if (useTemplate && emailSelected && selectedTemplateId) {
             <button
               type="button"
               onClick={() => setShowVisualAssetsModal(true)}
-              className="inline-flex items-center gap-2 rounded-xl border border-pink-200 bg-pink-50 hover:bg-pink-100 text-pink-700 px-3.5 py-2 text-xs font-bold transition-all shadow-2xs cursor-pointer hover:scale-[1.02]"
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[#dddbda] bg-white px-3 text-xs font-semibold text-[#032d60] transition hover:bg-[#f3f3f3]"
             >
-              <Camera size={14} />
+              <Camera size={13} />
               <span>Visual Assets</span>
             </button>
 
@@ -2190,11 +2185,11 @@ if (useTemplate && emailSelected && selectedTemplateId) {
             <button
               type="button"
               onClick={() => setShowRecentActivityModal(true)}
-              className="inline-flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 px-3.5 py-2 text-xs font-bold transition-all shadow-2xs cursor-pointer hover:scale-[1.02]"
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[#dddbda] bg-white px-3 text-xs font-semibold text-[#181818] transition hover:bg-[#f3f3f3]"
             >
-              <Clock size={14} />
+              <Clock size={13} className="text-[#706e6b]" />
               <span>Recent Activity</span>
-              <span className="rounded-full bg-amber-200/80 px-2 py-0.5 text-[10px] font-extrabold text-amber-900">
+              <span className="rounded bg-[#f3f3f3] px-1.5 py-0.5 text-[10px] font-bold text-[#706e6b]">
                 {recentActivity.length}
               </span>
             </button>
@@ -2203,60 +2198,60 @@ if (useTemplate && emailSelected && selectedTemplateId) {
       </div>
 
       {message && (
-        <div className="mb-4 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs font-medium text-indigo-700 shadow-2xs transition-all flex items-center justify-between">
+        <div className="mb-3 flex items-center justify-between rounded-lg border border-[#0176d3]/30 bg-[#eef4ff] px-4 py-2 text-xs font-semibold text-[#032d60]">
           <span>{message}</span>
-          <button onClick={() => setMessage("")} className="text-indigo-400 hover:text-indigo-600 font-bold ml-2 bg-transparent border-0 cursor-pointer">×</button>
+          <button onClick={() => setMessage("")} className="ml-2 cursor-pointer border-0 bg-transparent font-bold text-[#0176d3] hover:text-[#032d60]">×</button>
         </div>
       )}
 
       {/* Main Campaign Strategy Section (Full Width) */}
-      <div className="mx-auto flex max-w-[1400px] flex-col gap-4 w-full">
-        <div className="flex w-full flex-col gap-4">
+      <div className="flex w-full flex-col gap-3">
+        <div className="flex w-full flex-col gap-3">
            
            {/* A. Creative Input Card */}
-           <section className="group relative rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-2xs transition-all duration-300 hover:shadow-md">
-             <h2 className="text-base font-bold text-slate-900 flex items-center justify-between">
+           <section className="group relative rounded-lg border border-[#dddbda] bg-white p-3.5 shadow-2xs">
+             <h2 className="flex items-center justify-between text-sm font-bold text-[#032d60]">
                <span>Campaign Goal</span>
-               <span className="text-[10px] text-slate-400 font-normal">Step 1 of 2</span>
+               <span className="text-[10px] font-semibold uppercase tracking-wider text-[#706e6b]">Step 1 of 2</span>
              </h2>
              <textarea
                value={input}
                onChange={(e) => setInput(e.target.value)}
-               rows={3}
+               rows={2}
                placeholder="Describe your campaign goal..."
-               className="mt-2 w-full resize-none rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-800 outline-none transition-all focus:border-indigo-400 focus:bg-white focus:ring-3 focus:ring-indigo-100"
+               className="mt-2 w-full resize-none rounded-md border border-[#dddbda] bg-[#fafaf9] px-3 py-2 text-xs text-[#181818] outline-none transition focus:border-[#0176d3] focus:bg-white"
              />
              
-             <div className="mt-3 flex flex-col justify-between gap-3 border-t border-slate-100 pt-3 sm:flex-row sm:items-center">
-                <div className="flex flex-wrap gap-2">
-                   <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-semibold text-slate-600">Professional</span>
-                   <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-semibold text-slate-600">Multi-Channel</span>
+             <div className="mt-2.5 flex flex-col justify-between gap-2 border-t border-[#dddbda] pt-2.5 sm:flex-row sm:items-center">
+                <div className="flex flex-wrap gap-1.5">
+                   <span className="inline-flex items-center rounded bg-[#f3f3f3] px-2 py-0.5 text-[10px] font-semibold text-[#706e6b]">Professional</span>
+                   <span className="inline-flex items-center rounded bg-[#f3f3f3] px-2 py-0.5 text-[10px] font-semibold text-[#706e6b]">Multi-Channel</span>
                 </div>
                 <button
                    onClick={generateStrategy}
                    disabled={!generatingSuggestions && (generatingContent || !input.trim())}
-                   className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-5 py-2 text-xs font-bold text-white shadow-2xs transition-all duration-200 hover:scale-[0.98] hover:bg-indigo-700 hover:shadow-md disabled:opacity-50 sm:w-auto"
+                   className="inline-flex h-8 items-center justify-center gap-1.5 rounded-md bg-[#0176d3] px-4 text-xs font-semibold text-white transition hover:bg-[#014486] disabled:opacity-50 sm:w-auto"
                 >
-                   {generatingSuggestions || generatingContent ? <LoadingSpinner /> : <Sparkles size={14} />}
+                   {generatingSuggestions || generatingContent ? <LoadingSpinner /> : <Sparkles size={13} />}
                    {generatingSuggestions ? "Stop" : suggestions.length > 0 ? "Update Strategy" : "Generate Strategy"}
                 </button>
              </div>
            </section>
 
            {/* B. AI Strategy / Platform Suggestions */}
-           <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-2xs transition-all duration-300 hover:shadow-md">
+           <section className="rounded-lg border border-[#dddbda] bg-white p-3.5 shadow-2xs">
              <div className="flex items-center justify-between">
-                <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <h2 className="flex items-center gap-2 text-sm font-bold text-[#032d60]">
                   <span>Platform Strategy</span>
-                  <span className="text-[10px] text-slate-400 font-normal">Step 2 of 2</span>
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-[#706e6b]">Step 2 of 2</span>
                 </h2>
-                {suggestions.length > 0 && <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-700 ring-1 ring-emerald-200"><Sparkles size={11} /> AI Optimized</span>}
+                {suggestions.length > 0 && <span className="inline-flex items-center gap-1 rounded bg-[#e6f4ea] px-2 py-0.5 text-[10px] font-bold text-[#2e844a]"><Sparkles size={10} /> AI Optimized</span>}
              </div>
              
              {/* Equal Height Redesigned Platform Cards with Connected Badges */}
-             <div className="mt-3.5 grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 items-stretch">
+             <div className="mt-2.5 grid grid-cols-1 items-stretch gap-2.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
                {suggestions.length > 0 ? suggestions.map(item => {
-                   const meta = PLATFORM_META[item.id] || { label: item.id, Icon: Sparkles, color: "text-slate-600" };
+                   const meta = PLATFORM_META[item.id] || { label: item.id, Icon: Sparkles, color: "text-[#706e6b]" };
                    const Icon = meta.Icon;
                    const selected = selectedTypes.includes(item.id);
 
@@ -2278,44 +2273,44 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                      <button
                        key={item.id}
                        onClick={() => toggleType(item.id)}
-                       className={`group relative flex h-full flex-col justify-between rounded-2xl border p-4 text-left transition-all duration-300 hover:-translate-y-1 hover:shadow-lg cursor-pointer ${
+                       className={`group relative flex h-full cursor-pointer flex-col justify-between rounded-md border p-3 text-left transition ${
                          selected
-                           ? "border-indigo-600 bg-indigo-50/60 ring-2 ring-indigo-500/30"
-                           : "border-slate-200/90 bg-white hover:border-indigo-300 hover:bg-slate-50/50"
+                           ? "border-[#0176d3] bg-[#eef4ff] ring-1 ring-[#0176d3]"
+                           : "border-[#dddbda] bg-white hover:border-[#0176d3]/60 hover:bg-[#fafaf9]"
                        }`}
                      >
                        <div>
-                         <div className="flex w-full items-center justify-between gap-2 mb-2.5">
-                           <div className={`rounded-xl p-2.5 transition-transform duration-200 group-hover:scale-105 ${
-                             selected ? "bg-indigo-600 text-white shadow-xs" : "bg-slate-100 text-slate-700"
+                         <div className="mb-2 flex w-full items-center justify-between gap-2">
+                           <div className={`rounded-md p-2 ${
+                             selected ? "bg-[#0176d3] text-white" : "bg-[#f3f3f3] text-[#181818]"
                            }`}>
-                             <Icon size={18} className={selected ? "text-white" : meta.color} />
+                             <Icon size={15} className={selected ? "text-white" : meta.color} />
                            </div>
 
                            {/* Connected / Not Connected Badge */}
                            {isConnected ? (
-                             <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-extrabold text-emerald-700 border border-emerald-200/80">
-                               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" /> Connected
+                             <span className="inline-flex items-center gap-1 rounded bg-[#e6f4ea] px-1.5 py-0.5 text-[10px] font-bold text-[#2e844a]">
+                               <span className="h-1.5 w-1.5 rounded-full bg-[#2e844a]" /> Connected
                              </span>
                            ) : (
-                             <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-extrabold text-slate-500 border border-slate-200">
-                               <span className="h-1.5 w-1.5 rounded-full bg-slate-400" /> Not Connected
+                             <span className="inline-flex items-center gap-1 rounded bg-[#f3f3f3] px-1.5 py-0.5 text-[10px] font-bold text-[#706e6b]">
+                               <span className="h-1.5 w-1.5 rounded-full bg-[#706e6b]" /> Not Connected
                              </span>
                            )}
                          </div>
 
-                         <p className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                         <p className="flex items-center gap-1.5 text-xs font-bold text-[#181818]">
                            {item.label}
-                           {selected && <Check size={14} className="text-indigo-600 font-bold" />}
+                           {selected && <Check size={13} className="text-[#0176d3]" />}
                          </p>
-                         <p className="mt-1 line-clamp-2 text-xs text-slate-500 leading-relaxed font-medium">
+                         <p className="mt-1 line-clamp-2 text-[11px] font-medium leading-snug text-[#706e6b]">
                            {item.hint}
                          </p>
                        </div>
 
-                       <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-[11px] font-bold text-slate-400">
+                       <div className="mt-2.5 flex items-center justify-between border-t border-[#dddbda]/70 pt-2 text-[10px] font-bold text-[#706e6b]">
                          <span>{selected ? "Selected" : "Click to select"}</span>
-                         <span className={selected ? "text-indigo-600 font-extrabold" : "text-slate-400"}>
+                         <span className={selected ? "text-[#0176d3]" : "text-[#706e6b]"}>
                            {selected ? "✓ Active" : "+ Add"}
                          </span>
                        </div>
@@ -2323,29 +2318,29 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                    );
                }) : (
                  [1, 2, 3, 4].map(i => (
-                   <div key={i} className="flex flex-col justify-between h-32 rounded-2xl border border-dashed border-slate-200 bg-slate-50/50 p-4 opacity-60">
-                     <div className="flex justify-between items-center">
-                       <div className="h-8 w-8 rounded-xl bg-slate-200"></div>
-                       <div className="h-4 w-16 rounded-full bg-slate-200"></div>
+                   <div key={i} className="flex h-28 flex-col justify-between rounded-md border border-dashed border-[#dddbda] bg-[#fafaf9] p-3 opacity-70">
+                     <div className="flex items-center justify-between">
+                       <div className="h-7 w-7 rounded bg-[#e5e5e5]"></div>
+                       <div className="h-4 w-16 rounded bg-[#e5e5e5]"></div>
                      </div>
                      <div>
-                       <div className="h-4 w-24 rounded bg-slate-200 mb-1"></div>
-                       <div className="h-3 w-full rounded bg-slate-200"></div>
+                       <div className="mb-1 h-3.5 w-24 rounded bg-[#e5e5e5]"></div>
+                       <div className="h-3 w-full rounded bg-[#e5e5e5]"></div>
                      </div>
                    </div>
                  ))
                )}
              </div>
              {suggestions.length > 0 && (
-               <div className="mt-4 border-t border-slate-100 pt-3 flex flex-wrap items-center justify-between gap-3">
+               <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-[#dddbda] pt-2.5">
                  <div className="space-y-1.5">
-                   <label className={`inline-flex cursor-pointer items-center gap-2 text-xs font-semibold ${needsRecipients ? "text-slate-700" : "cursor-not-allowed text-slate-400"}`}>
+                   <label className={`inline-flex cursor-pointer items-center gap-2 text-xs font-semibold ${needsRecipients ? "text-[#181818]" : "cursor-not-allowed text-[#706e6b]"}`}>
                      <input
                        type="checkbox"
                        checked={useTemplate}
                        disabled={!needsRecipients}
                        onChange={(e) => { setUseTemplate(e.target.checked); setSelectedTemplateId(""); }}
-                       className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50"
+                       className="h-3.5 w-3.5 rounded border-[#dddbda] text-[#0176d3] focus:ring-[#0176d3] disabled:opacity-50"
                      />
                      Use Email Template
                    </label>
@@ -2353,7 +2348,7 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                      <select
                        value={selectedTemplateId}
                        onChange={(e) => setSelectedTemplateId(e.target.value)}
-                       className="block rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                       className="block h-8 rounded-md border border-[#dddbda] bg-white px-2.5 text-xs text-[#181818] outline-none focus:border-[#0176d3]"
                      >
                        <option value="">Select template...</option>
                        {emailTemplates.map((t) => (
@@ -2365,7 +2360,7 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                  <button
                    onClick={generateContentForSelectedTypes}
                    disabled={!generatingContent && (selectedTypes.length === 0 || (useTemplate && !selectedTemplateId))}
-                   className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-bold text-white shadow-2xs transition-all hover:bg-slate-800 hover:shadow-md disabled:opacity-50 border-0 cursor-pointer"
+                   className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-[#0176d3] px-4 text-xs font-semibold text-white transition hover:bg-[#014486] disabled:opacity-50"
                  >
                    {generatingContent ? <LoadingSpinner /> : null}
                    {generatingContent ? "Stop" : "Confirm Platforms & Generate Workspace"}
@@ -2377,17 +2372,17 @@ if (useTemplate && emailSelected && selectedTemplateId) {
       </div>
 
       {/* FULL WIDTH ROW BELOW FOR CONTENT EDITOR */}
-      <div className="mx-auto mt-6 max-w-[1400px] w-full">
+      <div className="mt-3 w-full">
         
-        {/* C. Content Editor (Full Width! Premium!) */}
-        <section className={`rounded-2xl border border-slate-200 bg-white p-6 shadow-sm transition-all duration-300 ${Object.keys(contentByType).length > 0 || activeEditorTab === "drafts" ? "opacity-100 hover:shadow-md" : "pointer-events-none opacity-50"}`}>
+        {/* C. Content Editor (Full Width) */}
+        <section className={`rounded-lg border border-[#dddbda] bg-white p-4 shadow-2xs transition-all duration-300 ${Object.keys(contentByType).length > 0 || activeEditorTab === "drafts" ? "opacity-100" : "pointer-events-none opacity-50"}`}>
           
           {/* Header tabs bar */}
-          <div className="flex flex-col gap-4 border-b border-slate-100 pb-4 sm:flex-row sm:items-center sm:justify-between">
-            <h2 className="text-lg font-semibold text-slate-900">Generated Workspaces</h2>
+          <div className="flex flex-col gap-3 border-b border-[#dddbda] pb-3 sm:flex-row sm:items-center sm:justify-between">
+            <h2 className="text-sm font-bold text-[#032d60]">Generated Workspaces</h2>
             
             {/* Custom Tab list */}
-            <div className="flex flex-wrap gap-1 bg-slate-100 p-1 rounded-xl">
+            <div className="flex flex-wrap gap-1 rounded-md border border-[#dddbda] bg-[#f3f3f3] p-0.5">
               {[
                 { id: "all", label: "All Content" },
                 { id: "linkedin_post", label: "LinkedIn" },
@@ -2405,9 +2400,9 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                       setActiveType(tab.id);
                     }
                   }}
-                  className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition-all border-0 cursor-pointer ${
+                  className={`cursor-pointer rounded border-0 px-3 py-1 text-xs font-semibold transition-all ${
                     activeEditorTab === tab.id
-                      ? "bg-white text-indigo-600 shadow-[0_2px_8px_rgba(0,0,0,0.05)] font-bold"
+                      ? "bg-white text-[#0176d3] shadow-2xs"
                       : "text-slate-500 hover:text-slate-800 bg-transparent font-semibold"
                   }`}
                 >
@@ -2527,7 +2522,7 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                             setEditingDraftId(null);
                             setMessage("Draft updated successfully.");
                           }}
-                          className="rounded-lg bg-indigo-650 hover:bg-indigo-700 text-white px-4 py-2 text-xs font-semibold cursor-pointer border-0"
+                          className="rounded-lg bg-[#0176d3] hover:bg-[#014486] text-white px-4 py-2 text-xs font-semibold cursor-pointer border-0"
                         >
                           Save Changes
                         </button>
@@ -3361,7 +3356,7 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                                 </button>
                                 <button
                                   onClick={() => updateWorkflowStatus(typeId, "Draft")}
-                                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-205 bg-red-50 hover:bg-red-100 text-red-700 px-3.5 py-1.5 text-xs font-bold transition cursor-pointer"
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 px-3.5 py-1.5 text-xs font-bold transition cursor-pointer"
                                 >
                                   Reject
                                 </button>
@@ -3392,7 +3387,7 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                                 }}
                                 disabled={submittingPost || !(typeId === "linkedin_post" || typeId === "instagram_post" || typeId === "facebook_post" || typeId === "email_campaign" || typeId === "newsletter")}
                                 title={!(typeId === "linkedin_post" || typeId === "instagram_post" || typeId === "facebook_post" || typeId === "email_campaign" || typeId === "newsletter") ? `Direct publishing is not available for ${meta.label}. Copy your content and post it manually.` : undefined}
-                                className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-bold text-white transition disabled:opacity-50 ${(typeId === "linkedin_post" || typeId === "instagram_post" || typeId === "facebook_post" || typeId === "email_campaign" || typeId === "newsletter") ? "bg-indigo-650 hover:bg-indigo-700 cursor-pointer" : "bg-slate-400 cursor-not-allowed"}`}
+                                className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-bold text-white transition disabled:opacity-50 ${(typeId === "linkedin_post" || typeId === "instagram_post" || typeId === "facebook_post" || typeId === "email_campaign" || typeId === "newsletter") ? "bg-[#0176d3] hover:bg-[#014486] cursor-pointer" : "bg-slate-400 cursor-not-allowed"}`}
                               >
                                 <Send size={11} /> {(typeId === "email_campaign" || typeId === "newsletter") ? "Send Email" : "Publish"}
                               </button>
@@ -3756,7 +3751,7 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                                 </button>
                                 <button
                                   onClick={() => updateWorkflowStatus(typeId, "Draft")}
-                                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-205 bg-red-50 hover:bg-red-100 text-red-700 px-3.5 py-1.5 text-xs font-bold transition cursor-pointer"
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 px-3.5 py-1.5 text-xs font-bold transition cursor-pointer"
                                 >
                                   Reject
                                 </button>
@@ -3787,7 +3782,7 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                                 }}
                                 disabled={submittingPost || !(typeId === "linkedin_post" || typeId === "instagram_post" || typeId === "facebook_post" || typeId === "email_campaign" || typeId === "newsletter")}
                                 title={!(typeId === "linkedin_post" || typeId === "instagram_post" || typeId === "facebook_post" || typeId === "email_campaign" || typeId === "newsletter") ? `Direct publishing is not available for ${meta.label}. Copy your content and post it manually.` : undefined}
-                                className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-bold text-white transition disabled:opacity-50 ${(typeId === "linkedin_post" || typeId === "instagram_post" || typeId === "facebook_post" || typeId === "email_campaign" || typeId === "newsletter") ? "bg-indigo-650 hover:bg-indigo-700 cursor-pointer" : "bg-slate-400 cursor-not-allowed"}`}
+                                className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-bold text-white transition disabled:opacity-50 ${(typeId === "linkedin_post" || typeId === "instagram_post" || typeId === "facebook_post" || typeId === "email_campaign" || typeId === "newsletter") ? "bg-[#0176d3] hover:bg-[#014486] cursor-pointer" : "bg-slate-400 cursor-not-allowed"}`}
                               >
                                 <Send size={11} /> {(typeId === "email_campaign" || typeId === "newsletter") ? "Send Email" : "Publish"}
                               </button>

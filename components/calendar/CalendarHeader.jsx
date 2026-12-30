@@ -20,70 +20,72 @@ export default function CalendarHeader({
   totalEvents = 0,
 }) {
   return (
-    <div className="flex flex-col gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:flex-row sm:items-center sm:justify-between">
-      <div className="flex items-center gap-4">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900">Marketing Calendar</h1>
-          <p className="text-sm font-medium text-slate-500">
-            {totalEvents} Active {totalEvents === 1 ? 'Campaign' : 'Campaigns'}
-          </p>
-        </div>
-        <div className="hidden h-10 w-px bg-slate-200 sm:block"></div>
+    <div className="flex flex-col gap-2 rounded-lg border border-[#dddbda] bg-white px-3 py-2 shadow-2xs sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-wrap items-center gap-2.5">
         <div className="flex items-center gap-2">
-          <button
-            onClick={onPrevious}
-            className="rounded-lg border border-slate-200 p-1.5 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
-            aria-label="Previous"
-          >
-            <ChevronLeft size={18} />
-          </button>
-          <h2 className="min-w-[120px] text-center text-sm font-semibold text-slate-800">
+          <h1 className="text-sm font-bold text-[#032d60]">Marketing Calendar</h1>
+          <span className="rounded bg-[#f3f3f3] px-1.5 py-0.5 text-[10px] font-semibold text-[#706e6b]">
+            {totalEvents} {totalEvents === 1 ? "Event" : "Events"}
+          </span>
+        </div>
+        <div className="hidden h-5 w-px bg-[#dddbda] sm:block"></div>
+        <div className="flex items-center gap-1.5">
+          <div className="inline-flex overflow-hidden rounded-md border border-[#dddbda] bg-white">
+            <button
+              onClick={onPrevious}
+              className="border-r border-[#dddbda] px-2 py-1.5 text-[#706e6b] transition-colors hover:bg-[#f3f3f3] hover:text-[#181818]"
+              aria-label="Previous"
+            >
+              <ChevronLeft size={15} />
+            </button>
+            <button
+              onClick={onToday}
+              className="border-r border-[#dddbda] px-2.5 py-1.5 text-xs font-semibold text-[#0176d3] transition-colors hover:bg-[#f3f3f3]"
+            >
+              Today
+            </button>
+            <button
+              onClick={onNext}
+              className="px-2 py-1.5 text-[#706e6b] transition-colors hover:bg-[#f3f3f3] hover:text-[#181818]"
+              aria-label="Next"
+            >
+              <ChevronRight size={15} />
+            </button>
+          </div>
+          <h2 className="min-w-[120px] px-1 text-sm font-bold text-[#032d60]">
             {formatMonthTitle(activeDate)}
           </h2>
-          <button
-            onClick={onNext}
-            className="rounded-lg border border-slate-200 p-1.5 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
-            aria-label="Next"
-          >
-            <ChevronRight size={18} />
-          </button>
-          <button
-            onClick={onToday}
-            className="ml-2 rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-200"
-          >
-            Today
-          </button>
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-2">
         {/* Segmented Control */}
-        <div className="flex rounded-lg border border-slate-200 bg-slate-50 p-1">
+        <div className="flex rounded-md border border-[#dddbda] bg-[#f3f3f3] p-0.5">
           {VIEW_OPTIONS.map((option) => (
             <button
               key={option.value}
               onClick={() => onViewChange(option.value)}
-              className={`rounded-md px-4 py-1.5 text-xs font-semibold transition-all ${
+              className={`rounded px-3 py-1 text-xs font-semibold transition-all ${
                 option.value === view
-                  ? "bg-white text-indigo-700 shadow-sm"
-                  : "text-slate-600 hover:text-slate-900"
+                  ? "bg-white text-[#0176d3] shadow-2xs"
+                  : "text-[#706e6b] hover:text-[#181818]"
               }`}
             >
               {option.label}
             </button>
           ))}
         </div>
-        
-        <button className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50">
-          <Filter size={16} />
+
+        <button className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#dddbda] bg-white px-3 text-xs font-semibold text-[#706e6b] transition-colors hover:bg-[#f3f3f3] hover:text-[#181818]">
+          <Filter size={14} />
           <span className="hidden sm:inline">Filter</span>
         </button>
 
         <button
           onClick={onCreateMeeting}
-          className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-all hover:bg-indigo-700 hover:scale-[0.98]"
+          className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[#0176d3] px-3 text-xs font-semibold text-white transition hover:bg-[#014486]"
         >
-          <Plus size={16} />
+          <Plus size={14} />
           New Event
         </button>
       </div>

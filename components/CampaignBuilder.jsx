@@ -1,13 +1,22 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { CircleHelp, ChevronDown, ChevronUp, Paperclip } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { CircleHelp, ClipboardList, FileText, Flag, Megaphone, Paperclip, Plus, Sparkles } from "lucide-react";
 import NextBestActions from "./NextBestActions";
 import OutputCard from "./OutputCard";
 import SendModal from "./SendModal";
 import MarketingAnalysisOutput from "./MarketingAnalysisOutput";
 import { useAuditSessionUserId } from "../lib/useAuditPageVisit";
 import { getCurrentSessionId, getCurrentUserId } from "../lib/getCurrentUserId";
+import {
+  ChildRecordsTable,
+  LightningRecordTabs,
+  MiscInfoCard,
+  ParentLookupCard,
+} from "./salesforce/ObjectPrimitives";
+import { CreateMilestoneModal, CreateTaskModal } from "./salesforce/CreateMilestoneTaskModals";
+import { formatDateOnlyIST, formatDateTimeIST } from "../lib/objectUtils";
 
 const DEFAULT_ACTIONS = ["LinkedIn", "Email", "WhatsApp", "Instagram", "Blog", "SMS"];
 
@@ -106,6 +115,11 @@ export default function CampaignBuilder({ campaignId }) {
   const [historyMarketingDetails, setHistoryMarketingDetails] = useState(null);
   const [historyTargetAudience, setHistoryTargetAudience] = useState(null);
   const [historyAiMessage, setHistoryAiMessage] = useState("");
+  const [childMilestones, setChildMilestones] = useState([]);
+  const [childTasks, setChildTasks] = useState([]);
+  const [recordTabOverride, setRecordTabOverride] = useState(null);
+  const [createMilestoneOpen, setCreateMilestoneOpen] = useState(false);
+  const [createTaskOpen, setCreateTaskOpen] = useState(false);
 
   useEffect(() => {
     const startTime = Date.now();
@@ -214,6 +228,43 @@ export default function CampaignBuilder({ campaignId }) {
     };
 
     loadCampaign();
+  }, [campaignId]);
+
+  const refreshChildren = useCallback(async () => {
+    if (!campaignId) return;
+    try {
+      const [mRes, tRes] = await Promise.all([
+        fetch(`/api/milestones?campaignId=${encodeURIComponent(campaignId)}`),
+        fetch(`/api/tasks?campaignId=${encodeURIComponent(campaignId)}&sortBy=created_at&sortOrder=desc`),
+      ]);
+      const [mData, tData] = await Promise.all([mRes.json(), tRes.json()]);
+      if (mRes.ok && Array.isArray(mData?.milestones)) setChildMilestones(mData.milestones);
+      if (tRes.ok && Array.isArray(tData?.tasks)) setChildTasks(tData.tasks);
+    } catch {
+      // non-critical
+    }
+  }, [campaignId]);
+
+  useEffect(() => {
+    if (!campaignId) return;
+    let active = true;
+    (async () => {
+      try {
+        const [mRes, tRes] = await Promise.all([
+          fetch(`/api/milestones?campaignId=${encodeURIComponent(campaignId)}`),
+          fetch(`/api/tasks?campaignId=${encodeURIComponent(campaignId)}&sortBy=created_at&sortOrder=desc`),
+        ]);
+        const [mData, tData] = await Promise.all([mRes.json(), tRes.json()]);
+        if (!active) return;
+        if (mRes.ok && Array.isArray(mData?.milestones)) setChildMilestones(mData.milestones);
+        if (tRes.ok && Array.isArray(tData?.tasks)) setChildTasks(tData.tasks);
+      } catch {
+        // non-critical
+      }
+    })();
+    return () => {
+      active = false;
+    };
   }, [campaignId]);
 
   useEffect(() => {
@@ -523,44 +574,158 @@ export default function CampaignBuilder({ campaignId }) {
     );
   }
 
+  const uuidRe = /^[0-9a-f-]{36}$/i;
+  const creatorLookupHref =
+    campaignRecord?.created_by && uuidRe.test(String(campaignRecord.created_by))
+      ? `/users/${campaignRecord.created_by}`
+      : null;
+
+  const hasStrategyData =
+    (Array.isArray(marketingPlan) && marketingPlan.length > 0) ||
+    (Array.isArray(historyMarketingDetails) && historyMarketingDetails.length > 0) ||
+    (Array.isArray(historyTargetAudience) && historyTargetAudience.length > 0) ||
+    Boolean(historyAiMessage);
+  const activeRecordTab = recordTabOverride ?? (hasStrategyData ? "strategy" : "details");
+
   return (
-    <main className="space-y-6 p-6">
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-        <div className="flex items-center justify-between gap-3">
-          <p className="text-sm font-semibold text-slate-900">{campaignRecord?.name || "Generating title..."}</p>
-          <p className="text-xs text-slate-500">{savingCampaign ? "Saving..." : "All changes saved"}</p>
+    <main className="min-h-full space-y-2.5 bg-[#f3f3f3] p-2.5 sm:p-3">
+      {/* Salesforce Highlights Panel */}
+      <section className="rounded-lg border border-[#dddbda] bg-white px-3 py-2 shadow-2xs">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#0176d3] text-white">
+              <Megaphone size={15} />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">Campaign</span>
+                <span className="rounded bg-[#eef4ff] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#0176d3]">
+                  {campaignRecord?.auto_number || campaignRecord?.campaign_no || "C-01"}
+                </span>
+                <span className="rounded-full border border-[#dddbda] bg-[#fafaf9] px-2 py-0.5 text-[10px] font-semibold text-[#181818]">
+                  {campaignRecord?.status || "Open"}
+                </span>
+              </div>
+              <h1
+                className="mt-0.5 truncate text-sm font-bold text-[#032d60]"
+                title={campaignRecord?.name || "Generating title..."}
+              >
+                {campaignRecord?.name || "Generating title..."}
+              </h1>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-[#706e6b]">{savingCampaign ? "Saving..." : "All changes saved"}</span>
+            <Link
+              href={`/milestones/${campaignId}`}
+              className="rounded-full border border-[#747474] bg-white px-3 py-1 text-xs font-semibold text-[#0176d3] hover:bg-[#f3f3f3]"
+            >
+              View Milestones ({childMilestones.length})
+            </Link>
+            <Link
+              href="/campaigns"
+              className="rounded-full border border-[#747474] bg-white px-3 py-1 text-xs font-semibold text-[#0176d3] hover:bg-[#f3f3f3]"
+            >
+              Back to Campaigns
+            </Link>
+          </div>
         </div>
       </section>
 
-      <section>
-        <div className="grid grid-cols-1 gap-6 xl:grid-cols-5">
-          <div
-            ref={leftPanelRef}
-            onClick={() => setIsLeftPanelExpanded(true)}
-            className={`space-y-4 transition-all duration-300 ease-in-out ${
-              isLeftPanelExpanded ? "xl:col-span-2" : "xl:col-span-1"
-            }`}
-          >
-            <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
-              <button
-                onClick={() => setInputsOpen((v) => !v)}
-                className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
-              >
-                <div>
-                  <h2 className="text-sm font-semibold text-slate-900">Campaign Inputs</h2>
-                  <p className="mt-0.5 text-xs text-slate-500">Compact setup panel</p>
-                </div>
-                <span className="rounded-lg border border-slate-300 p-1.5 text-slate-600">
-                  {inputsOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-                </span>
-              </button>
+      {/* Salesforce Left (Lightning Record Tabs) / Right (Miscellaneous + Lookup) */}
+      <section className="grid grid-cols-1 gap-2.5 lg:grid-cols-12">
+        <div ref={leftPanelRef} onClick={() => setIsLeftPanelExpanded(true)} className="lg:col-span-9">
+          <LightningRecordTabs
+            activeTab={activeRecordTab}
+            onChange={(tabId) => {
+              setRecordTabOverride(tabId);
+              if (tabId === "details") setInputsOpen(true);
+            }}
+            rightSlot={
+              <span className="hidden text-[11px] text-[#706e6b] sm:inline">
+                {[company, campaign, location].filter(Boolean).join(" • ")}
+              </span>
+            }
+            tabs={[
+              {
+                id: "strategy",
+                label: "AI Strategy & Plan",
+                icon: Sparkles,
+                content: (
+                  <div className="space-y-3">
+                    {error ? <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">{error}</div> : null}
+                    {sendSuccess ? <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-700">{sendSuccess}</div> : null}
 
-              {inputsOpen ? (
-                <div className="border-t border-slate-200 px-4 py-4">
-                  <div className="max-h-[calc(100vh-260px)] overflow-y-auto pr-1" style={{ scrollbarWidth: "thin" }}>
-                    <div className="grid grid-cols-1 gap-[6px]">
-                      <div className="grid grid-cols-1 gap-[6px]">
-                        <label className="block text-[10px] font-semibold uppercase tracking-[0.5px] text-slate-500">
+                    <MarketingAnalysisOutput
+                      campaignId={campaignId}
+                      company={company}
+                      campaign={campaign}
+                      website={website}
+                      description={latestUserMessage}
+                      campaignBriefDescription={description}
+                      attachmentName={attachmentName}
+                      marketingPlan={marketingPlan}
+                      selectedStepIds={selectedStepIds}
+                      onTogglePlanStep={handleToggleStep}
+                      planLoading={askLoading}
+                      onGeneratePlan={() => handleAskAi(description)}
+                      initialMarketingDetails={historyMarketingDetails}
+                      initialTargetAudience={historyTargetAudience}
+                      initialAiMessage={historyAiMessage}
+                      auditUserId={auditUserId}
+                      onMilestonesCreated={refreshChildren}
+                    />
+
+                    {/* Hidden per requirement: Next Best Actions card */}
+                    {false ? (
+                      <NextBestActions
+                        actions={renderedActions}
+                        selectedActions={selectedActions}
+                        onToggle={handleToggleAction}
+                        onGenerate={() => handleGenerateContent()}
+                        loading={generateLoading}
+                      />
+                    ) : null}
+
+                    {/* Hidden per requirement: Generated Outputs card */}
+                    {false ? (
+                      <div className="space-y-3">
+                        <h3 className="text-sm font-bold text-[#032d60]">Generated Outputs</h3>
+                        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                          {selectedActions.map((action) => (
+                            <OutputCard
+                              key={action}
+                              title={action}
+                              content={outputs[action] || ""}
+                              regenerating={regeneratingAction === action}
+                              onRegenerate={async () => {
+                                setRegeneratingAction(action);
+                                await handleGenerateContent([action]);
+                              }}
+                              onSend={() => handleOpenSendModal(action)}
+                            />
+                          ))}
+                        </div>
+
+                        {selectedActions.length === 0 ? (
+                          <div className="rounded-lg border border-dashed border-[#dddbda] bg-white p-4 text-xs text-[#706e6b]">
+                            Select one or more actions to render output cards.
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                ),
+              },
+              {
+                id: "details",
+                label: "Details & Brief",
+                icon: FileText,
+                content: (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">
                         <span className="inline-flex items-center">
                           Company
                           <HelpIcon text="Enter your company or brand name as it should appear in generated content." />
@@ -568,26 +733,11 @@ export default function CampaignBuilder({ campaignId }) {
                         <input
                           value={company}
                           onChange={(e) => setCompany(e.target.value)}
-                          onFocus={(e) => {
-                            e.target.style.borderColor = "#2563eb";
-                          }}
-                          onBlur={(e) => {
-                            e.target.style.borderColor = "#e5e7eb";
-                          }}
-                          className="mt-1 w-full outline-none"
-                          style={{
-                            border: "1.5px solid #e5e7eb",
-                            borderRadius: "10px",
-                            padding: "8px 12px",
-                            fontSize: "13px",
-                            color: "#111111",
-                            background: "#ffffff",
-                            width: "100%",
-                          }}
+                          className="mt-1 h-8 w-full rounded-md border border-[#dddbda] bg-white px-2.5 text-xs text-[#181818] outline-none focus:border-[#0176d3]"
                         />
                       </label>
 
-                      <label className="block text-[10px] font-semibold uppercase tracking-[0.5px] text-slate-500">
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">
                         <span className="inline-flex items-center">
                           Goal
                           <HelpIcon text="Describe the outcome you want, like hiring, lead generation, or product awareness." />
@@ -595,28 +745,11 @@ export default function CampaignBuilder({ campaignId }) {
                         <input
                           value={campaign}
                           onChange={(e) => setCampaign(e.target.value)}
-                          onFocus={(e) => {
-                            e.target.style.borderColor = "#2563eb";
-                          }}
-                          onBlur={(e) => {
-                            e.target.style.borderColor = "#e5e7eb";
-                          }}
-                          className="mt-1 w-full outline-none"
-                          style={{
-                            border: "1.5px solid #e5e7eb",
-                            borderRadius: "10px",
-                            padding: "8px 12px",
-                            fontSize: "13px",
-                            color: "#111111",
-                            background: "#ffffff",
-                            width: "100%",
-                          }}
+                          className="mt-1 h-8 w-full rounded-md border border-[#dddbda] bg-white px-2.5 text-xs text-[#181818] outline-none focus:border-[#0176d3]"
                         />
                       </label>
-                    </div>
 
-                    <div className="grid grid-cols-1 gap-[6px]">
-                      <label className="block text-[10px] font-semibold uppercase tracking-[0.5px] text-slate-500">
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">
                         <span className="inline-flex items-center">
                           Website
                           <HelpIcon text="Add your website, job post, or landing page URL for better context." />
@@ -624,25 +757,11 @@ export default function CampaignBuilder({ campaignId }) {
                         <input
                           value={website}
                           onChange={(e) => setWebsite(e.target.value)}
-                          onFocus={(e) => {
-                            e.target.style.borderColor = "#2563eb";
-                          }}
-                          onBlur={(e) => {
-                            e.target.style.borderColor = "#e5e7eb";
-                          }}
-                          className="mt-1 w-full outline-none"
-                          style={{
-                            border: "1.5px solid #e5e7eb",
-                            borderRadius: "10px",
-                            padding: "8px 12px",
-                            fontSize: "13px",
-                            color: "#111111",
-                            background: "#ffffff",
-                            width: "100%",
-                          }}
+                          className="mt-1 h-8 w-full rounded-md border border-[#dddbda] bg-white px-2.5 text-xs text-[#181818] outline-none focus:border-[#0176d3]"
                         />
                       </label>
-                      <label className="block text-[10px] font-semibold uppercase tracking-[0.5px] text-slate-500">
+
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">
                         <span className="inline-flex items-center">
                           Location
                           <HelpIcon text="Enter the target city, region, or country for this campaign." />
@@ -651,210 +770,288 @@ export default function CampaignBuilder({ campaignId }) {
                           value={location}
                           onChange={(e) => setLocation(e.target.value)}
                           placeholder="e.g. Mumbai, India"
-                          onFocus={(e) => { e.target.style.borderColor = "#2563eb"; }}
-                          onBlur={(e) => { e.target.style.borderColor = "#e5e7eb"; }}
-                          className="mt-1 w-full outline-none"
-                          style={{
-                            border: "1.5px solid #e5e7eb",
-                            borderRadius: "10px",
-                            padding: "8px 12px",
-                            fontSize: "13px",
-                            color: "#111111",
-                            background: "#ffffff",
-                            width: "100%",
-                          }}
+                          className="mt-1 h-8 w-full rounded-md border border-[#dddbda] bg-white px-2.5 text-xs text-[#181818] outline-none focus:border-[#0176d3]"
                         />
-                      </label>
-
-                    </div>
-
-                    <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
-                      <div className="min-w-0">
-                        <p className="text-[10px] font-semibold uppercase tracking-[0.5px] text-slate-500">File</p>
-                        <p className="truncate text-[11px] text-slate-500">
-                          {attachmentName ? `Attached: ${attachmentName}` : "Optional brief/JD"}
-                        </p>
-                      </div>
-                      <label
-                        className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-50"
-                        title="Upload file"
-                      >
-                        <Paperclip size={14} />
-                        Upload
-                        <input type="file" onChange={handleAttachmentChange} className="hidden" />
                       </label>
                     </div>
 
-                    <div className="block text-[10px] font-semibold uppercase tracking-[0.5px] text-slate-500">
-                      <p>Description</p>
-                      <div
-                        onFocus={() => setIsFocused(true)}
-                        onBlur={(e) => {
-                          if (!e.currentTarget.contains(e.relatedTarget)) {
-                            setIsFocused(false);
-                          }
-                        }}
-                        style={{
-                          position: "relative",
-                          background: "#ffffff",
-                          border: `1.5px solid ${isFocused ? "#2563eb" : "#e5e7eb"}`,
-                          borderRadius: "16px",
-                          padding: "12px 14px",
-                          boxShadow: isFocused ? "0 0 0 3px rgba(37,99,235,0.1)" : "0 2px 8px rgba(0,0,0,0.06)",
-                          transition: "border-color 0.2s, box-shadow 0.2s",
-                          marginTop: "8px",
-                        }}
-                      >
-                        <textarea
-                          value={description}
-                          onChange={(e) => setDescription(e.target.value)}
-                          placeholder="Describe your campaign goals, audience, and constraints..."
-                          rows={4}
-                          style={{
-                            width: "100%",
-                            border: "none",
-                            outline: "none",
-                            resize: "none",
-                            background: "transparent",
-                            fontSize: "13px",
-                            lineHeight: "1.6",
-                            color: "#111111",
-                            fontFamily: "inherit",
-                            overflowY: "auto",
-                            minHeight: "80px",
-                            maxHeight: "160px",
-                            display: "block",
-                            whiteSpace: "pre-wrap",
-                            wordBreak: "break-word",
-                          }}
-                        />
+                    <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-12">
+                      <div className="lg:col-span-9">
                         <div
-                          style={{
-                            display: "flex",
-                            justifyContent: isLeftPanelExpanded ? "space-between" : "flex-end",
-                            alignItems: "center",
-                            marginTop: "8px",
-                            paddingTop: "8px",
-                            borderTop: "1px solid #f3f4f6",
+                          onFocus={() => setIsFocused(true)}
+                          onBlur={(e) => {
+                            if (!e.currentTarget.contains(e.relatedTarget)) {
+                              setIsFocused(false);
+                            }
                           }}
+                          className={`rounded-md border bg-white px-3 py-2 transition ${
+                            isFocused ? "border-[#0176d3] ring-1 ring-[#0176d3]/20" : "border-[#dddbda]"
+                          }`}
                         >
-                          {isLeftPanelExpanded ? (
-                            <span
-                              style={{
-                                fontSize: "11px",
-                                color: "#9ca3af",
-                              }}
-                            >
-                              Describe your campaign
-                            </span>
-                          ) : null}
-                          <button
-                            type="button"
-                            onMouseDown={(e) => {
-                              e.stopPropagation();
-                            }}
-                            onClick={(e) => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              handleAskAI();
-                            }}
-                            style={{
-                              background: "#2563eb",
-                              color: "#ffffff",
-                              border: "none",
-                              borderRadius: "10px",
-                              padding: "6px 14px",
-                              fontSize: "12px",
-                              fontWeight: "500",
-                              cursor: "pointer",
-                              display: "flex",
-                              alignItems: "center",
-                              gap: "4px",
-                              opacity: askLoading ? 0.7 : 1,
-                            }}
-                          >
-                            {askLoading ? "Stop" : "✦ Ask AI"}
-                          </button>
+                          <div className="mb-1 flex items-center justify-between">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">Description</span>
+                            <span className="text-[10px] text-[#706e6b]">Campaign goals, audience & constraints</span>
+                          </div>
+                          <textarea
+                            value={description}
+                            onChange={(e) => setDescription(e.target.value)}
+                            placeholder="Describe your campaign goals, audience, and constraints..."
+                            rows={4}
+                            className="w-full resize-none border-none bg-transparent text-xs leading-relaxed text-[#181818] outline-none"
+                          />
                         </div>
                       </div>
+
+                      <div className="flex flex-col justify-between gap-2 lg:col-span-3">
+                        <div className="flex items-center justify-between gap-2 rounded-md border border-[#dddbda] bg-[#fafaf9] px-2.5 py-2">
+                          <div className="min-w-0">
+                            <p className="text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">File</p>
+                            <p className="truncate text-[11px] text-[#706e6b]">
+                              {attachmentName ? attachmentName : "Optional brief/JD"}
+                            </p>
+                          </div>
+                          <label
+                            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-[#dddbda] bg-white px-2 py-1 text-[11px] font-semibold text-[#0176d3] transition hover:bg-[#f3f3f3]"
+                            title="Upload file"
+                          >
+                            <Paperclip size={12} />
+                            Upload
+                            <input type="file" onChange={handleAttachmentChange} className="hidden" />
+                          </label>
+                        </div>
+
+                        <button
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.stopPropagation();
+                          }}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setRecordTabOverride("strategy");
+                            handleAskAI();
+                          }}
+                          disabled={askLoading}
+                          className="inline-flex h-8 w-full cursor-pointer items-center justify-center gap-1 rounded-md border-0 bg-[#0176d3] px-3 text-xs font-semibold text-white transition hover:bg-[#014486] disabled:opacity-70"
+                        >
+                          {askLoading ? "Stop" : "✦ Ask AI"}
+                        </button>
+                      </div>
                     </div>
                   </div>
-                </div>
-                </div>
-              ) : null}
-            </div>
-          </div>
-
-          <div
-            className={`space-y-5 transition-all duration-300 ease-in-out ${
-              isLeftPanelExpanded ? "xl:col-span-3" : "xl:col-span-4"
-            }`}
-          >
-            <MarketingAnalysisOutput
-              campaignId={campaignId}
-              company={company}
-              campaign={campaign}
-              website={website}
-              description={latestUserMessage}
-              campaignBriefDescription={description}
-              attachmentName={attachmentName}
-              marketingPlan={marketingPlan}
-              selectedStepIds={selectedStepIds}
-              onTogglePlanStep={handleToggleStep}
-              planLoading={askLoading}
-              onGeneratePlan={() => handleAskAi(description)}
-              initialMarketingDetails={historyMarketingDetails}
-              initialTargetAudience={historyTargetAudience}
-              initialAiMessage={historyAiMessage}
-              auditUserId={auditUserId}
-            />
-
-            {/* Hidden per requirement: Next Best Actions card */}
-            {false ? (
-              <NextBestActions
-                actions={renderedActions}
-                selectedActions={selectedActions}
-                onToggle={handleToggleAction}
-                onGenerate={() => handleGenerateContent()}
-                loading={generateLoading}
-              />
-            ) : null}
-
-            {error ? <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div> : null}
-            {sendSuccess ? <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{sendSuccess}</div> : null}
-
-            {/* Hidden per requirement: Generated Outputs card */}
-            {false ? (
-              <div className="space-y-4">
-                <h3 className="text-base font-semibold text-slate-900">Generated Outputs</h3>
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                  {selectedActions.map((action) => (
-                    <OutputCard
-                      key={action}
-                      title={action}
-                      content={outputs[action] || ""}
-                      regenerating={regeneratingAction === action}
-                      onRegenerate={async () => {
-                        setRegeneratingAction(action);
-                        await handleGenerateContent([action]);
-                      }}
-                      onSend={() => handleOpenSendModal(action)}
-                    />
-                  ))}
-                </div>
-
-                {selectedActions.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-sm text-slate-500">
-                    Select one or more actions to render output cards.
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
+                ),
+              },
+              {
+                id: "milestones",
+                label: "Milestones",
+                icon: Flag,
+                count: childMilestones.length,
+                content: (
+                  <ChildRecordsTable
+                    title="Milestones"
+                    count={childMilestones.length}
+                    headerAction={
+                      <button
+                        type="button"
+                        onClick={() => setCreateMilestoneOpen(true)}
+                        className="inline-flex items-center gap-1 rounded-full bg-[#0176d3] px-3 py-1 text-xs font-semibold text-white transition hover:bg-[#014486]"
+                      >
+                        <Plus size={13} />
+                        New Milestone
+                      </button>
+                    }
+                    columns={[
+                      {
+                        key: "title",
+                        label: "Milestone Title",
+                        render: (m) => (
+                          <Link
+                            href={`/milestones/${campaignId}/${m.id}`}
+                            className="font-semibold text-[#0176d3] hover:underline"
+                          >
+                            {m.title}
+                          </Link>
+                        ),
+                      },
+                      {
+                        key: "created_at",
+                        label: "Created Date",
+                        render: (m) => <span className="whitespace-nowrap text-xs text-[#444444]">{formatDateTimeIST(m.created_at)}</span>,
+                      },
+                      {
+                        key: "status",
+                        label: "Status",
+                        render: (m) => (
+                          <span className="rounded-full border border-[#dddbda] bg-[#fafaf9] px-2 py-0.5 text-[11px] font-semibold text-[#181818]">
+                            {m.status || "Not Started"}
+                          </span>
+                        ),
+                      },
+                      {
+                        key: "auto_number",
+                        label: "Milestone No.",
+                        render: (m) => (
+                          <Link
+                            href={`/milestones/${campaignId}/${m.id}`}
+                            className="inline-block rounded bg-[#eef4ff] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#0176d3] hover:underline"
+                          >
+                            {m.auto_number || "MS-001"}
+                          </Link>
+                        ),
+                      },
+                      {
+                        key: "progress",
+                        label: "Progress",
+                        render: (m) => <span className="text-xs font-semibold text-[#181818]">{m.progress || 0}%</span>,
+                      },
+                      {
+                        key: "assignee_name",
+                        label: "Assignee",
+                        render: (m) => <span className="text-xs text-[#444444]">{m.assignee_name || "-"}</span>,
+                      },
+                    ]}
+                    rows={childMilestones.map((m) => ({ ...m, key: m.id }))}
+                    emptyText="No milestones for this campaign yet."
+                  />
+                ),
+              },
+              {
+                id: "tasks",
+                label: "Tasks",
+                icon: ClipboardList,
+                count: childTasks.length,
+                content: (
+                  <ChildRecordsTable
+                    title="Tasks"
+                    count={childTasks.length}
+                    headerAction={
+                      <button
+                        type="button"
+                        onClick={() => setCreateTaskOpen(true)}
+                        className="inline-flex items-center gap-1 rounded-full bg-[#0176d3] px-3 py-1 text-xs font-semibold text-white transition hover:bg-[#014486]"
+                      >
+                        <Plus size={13} />
+                        New Task
+                      </button>
+                    }
+                    columns={[
+                      {
+                        key: "title",
+                        label: "Task Title",
+                        render: (t) => (
+                          <Link
+                            href={`/tasks/${encodeURIComponent(t.id)}`}
+                            className="font-semibold text-[#0176d3] hover:underline"
+                          >
+                            {t.title}
+                          </Link>
+                        ),
+                      },
+                      {
+                        key: "created_at",
+                        label: "Created Date",
+                        render: (t) => <span className="whitespace-nowrap text-xs text-[#444444]">{formatDateTimeIST(t.created_at)}</span>,
+                      },
+                      {
+                        key: "status",
+                        label: "Status",
+                        render: (t) => (
+                          <span className="rounded-full border border-[#dddbda] bg-[#fafaf9] px-2 py-0.5 text-[11px] font-semibold text-[#181818]">
+                            {t.status || "To Do"}
+                          </span>
+                        ),
+                      },
+                      {
+                        key: "auto_number",
+                        label: "Task No.",
+                        render: (t) => (
+                          <Link
+                            href={`/tasks/${encodeURIComponent(t.id)}`}
+                            className="inline-block rounded bg-[#eef4ff] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#0176d3] hover:underline"
+                          >
+                            {t.auto_number || "TSK-001"}
+                          </Link>
+                        ),
+                      },
+                      {
+                        key: "priority",
+                        label: "Priority",
+                        render: (t) => <span className="text-xs text-[#444444]">{t.priority || "Medium"}</span>,
+                      },
+                      {
+                        key: "due_date",
+                        label: "Due Date",
+                        render: (t) => <span className="text-xs text-[#444444]">{formatDateOnlyIST(t.due_date)}</span>,
+                      },
+                    ]}
+                    rows={childTasks.map((t) => ({ ...t, key: t.id }))}
+                    emptyText="No tasks for this campaign yet."
+                  />
+                ),
+              },
+            ]}
+          />
         </div>
+
+        {/* Right: Miscellaneous + Parent Record Lookup */}
+        <aside className="space-y-3 lg:col-span-3">
+          <MiscInfoCard
+            title="Miscellaneous & Record Info"
+            autoNumber={campaignRecord?.auto_number || campaignRecord?.campaign_no || "C-01"}
+            autoNumberLabel="Campaign Number"
+            createdAt={campaignRecord?.created_at}
+            updatedAt={campaignRecord?.updated_at}
+            createdBy={campaignRecord?.created_by_name}
+            updatedBy={campaignRecord?.last_modified_by_name}
+          >
+            <ParentLookupCard
+              label="Parent / Owner User"
+              title={campaignRecord?.created_by_name && campaignRecord.created_by_name !== "-" ? campaignRecord.created_by_name : "Workspace"}
+              sublabel={company ? `Company: ${company}` : undefined}
+              href={creatorLookupHref || "/campaigns"}
+            />
+            <ParentLookupCard
+              label="Object List"
+              title="All Campaigns"
+              href="/campaigns"
+            />
+            <div className="grid grid-cols-2 gap-2 pt-1 text-xs">
+              <div className="rounded-md border border-[#dddbda] bg-[#fafaf9] p-2">
+                <span className="block text-[10px] font-semibold uppercase text-[#706e6b]">Milestones</span>
+                <span className="text-sm font-bold text-[#181818]">{childMilestones.length}</span>
+              </div>
+              <div className="rounded-md border border-[#dddbda] bg-[#fafaf9] p-2">
+                <span className="block text-[10px] font-semibold uppercase text-[#706e6b]">Tasks</span>
+                <span className="text-sm font-bold text-[#181818]">{childTasks.length}</span>
+              </div>
+            </div>
+          </MiscInfoCard>
+        </aside>
       </section>
 
       <SendModal open={sendModalOpen} channel={sendTarget.channel} content={sendTarget.content} campaignName={campaign} sending={sendLoading} onClose={() => setSendModalOpen(false)} onSubmit={handleSubmitSend} />
+      <CreateMilestoneModal
+        open={createMilestoneOpen}
+        onClose={() => setCreateMilestoneOpen(false)}
+        campaignId={campaignId}
+        campaignName={campaignRecord?.name || campaign}
+        company={company}
+        website={website}
+        campaignDescription={description}
+        onCreated={refreshChildren}
+      />
+      <CreateTaskModal
+        open={createTaskOpen}
+        onClose={() => setCreateTaskOpen(false)}
+        campaignId={campaignId}
+        campaignName={campaignRecord?.name || campaign}
+        company={company}
+        website={website}
+        campaignDescription={description}
+        milestones={childMilestones}
+        defaultContext={description || campaign || ""}
+        onCreated={refreshChildren}
+      />
     </main>
   );
 }

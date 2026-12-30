@@ -57,7 +57,8 @@ export async function POST(req, { params }) {
       .single();
     if (milestoneError) throw new Error(milestoneError.message);
 
-    const payload = {
+    const taskDescription = String(body?.description || "").trim();
+    const basePayload = {
       milestone_id: id,
       title,
       task_type: String(body?.task_type || "Generic Task").trim() || "Generic Task",
@@ -65,14 +66,28 @@ export async function POST(req, { params }) {
       status: normalizeTaskStatus(body?.status),
       due_date: body?.due_date || milestone?.end_date || null,
       priority: ["Low", "Medium", "High", "Urgent"].includes(body?.priority) ? body.priority : "Medium",
-
     };
 
-    const { data, error } = await supabase
-      .from("milestone_tasks")
-      .insert([payload])
-      .select("id,milestone_id,title,task_type,assignee_id,priority,status,due_date,created_at")
-      .single();
+    let data;
+    let error;
+    {
+      const res = await supabase
+        .from("milestone_tasks")
+        .insert([{ ...basePayload, description: taskDescription }])
+        .select("id,milestone_id,title,description,task_type,assignee_id,priority,status,due_date,created_at")
+        .single();
+      data = res.data;
+      error = res.error;
+    }
+    if (error && /description/i.test(String(error.message || ""))) {
+      const retry = await supabase
+        .from("milestone_tasks")
+        .insert([basePayload])
+        .select("id,milestone_id,title,task_type,assignee_id,priority,status,due_date,created_at")
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
     if (error) throw new Error(error.message);
 
     const { data: allTasks, error: tasksError } = await supabase

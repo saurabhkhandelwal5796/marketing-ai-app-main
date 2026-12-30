@@ -34,7 +34,7 @@ function MeetingChip({ meeting, onClick }) {
   return (
     <button
       onClick={(e) => { e.stopPropagation(); onClick(meeting); }}
-      className={`w-full rounded-md border px-2 py-1 text-left text-[11px] font-semibold transition-all hover:-translate-y-[1px] hover:shadow-sm ${colorClass}`}
+      className={`w-full rounded border px-1.5 py-0.5 text-left text-[10px] font-semibold transition-all hover:shadow-2xs ${colorClass}`}
     >
       <p className="truncate">{meeting.title}</p>
     </button>
@@ -46,11 +46,11 @@ function TimeGridDayColumn({ day, meetings, today, onMeetingClick, onCreateMeeti
 
   return (
     <div 
-      className="relative h-[1200px] border-l border-slate-100 hover:bg-slate-50/50 transition-colors cursor-pointer"
+      className="relative h-[960px] border-l border-[#ecebea] hover:bg-[#fafaf9]/70 transition-colors cursor-pointer"
       onClick={() => onCreateMeeting && onCreateMeeting(day)}
     >
       {HOURS.map((hour) => (
-        <div key={hour} className="h-[50px] border-b border-slate-50" />
+        <div key={hour} className="h-[40px] border-b border-[#f3f2f2]" />
       ))}
       {dayMeetings.map((meeting) => {
         const { top, height } = getPositionInDay(meeting.start_time, meeting.end_time);
@@ -85,9 +85,9 @@ function MonthView({ activeDate, meetings, onMeetingClick, onCreateMeeting }) {
   const today = new Date();
   const days = buildMonthGrid(activeDate);
   return (
-    <div className="grid grid-cols-7 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+    <div className="grid grid-cols-7 overflow-hidden rounded-lg border border-[#dddbda] bg-white shadow-2xs">
       {Array.from({ length: 7 }).map((_, idx) => (
-        <div key={idx} className="border-b border-r border-slate-200 bg-slate-50 px-3 py-2 text-center text-[11px] font-bold uppercase tracking-wider text-slate-500 last:border-r-0">
+        <div key={idx} className="border-b border-r border-[#dddbda] bg-[#fafaf9] px-2 py-1.5 text-center text-[10px] font-bold uppercase tracking-wider text-[#706e6b] last:border-r-0">
           {formatWeekday(addDays(new Date(2024, 0, 1), idx), "short")}
         </div>
       ))}
@@ -100,28 +100,28 @@ function MonthView({ activeDate, meetings, onMeetingClick, onCreateMeeting }) {
           <div
             key={day.toISOString()}
             onClick={() => onCreateMeeting && onCreateMeeting(day)}
-            className={`min-h-[140px] border-r border-b border-slate-100 p-1.5 transition-colors cursor-pointer hover:bg-slate-50 group ${
-              inCurrentMonth ? "bg-white" : "bg-slate-50/40 opacity-70"
+            className={`min-h-[82px] border-r border-b border-[#ecebea] p-1 transition-colors cursor-pointer hover:bg-[#eef4ff]/30 group ${
+              inCurrentMonth ? "bg-white" : "bg-[#fafaf9]/70 opacity-65"
             } ${(idx + 1) % 7 === 0 ? "border-r-0" : ""}`}
           >
-            <div className="flex justify-end mb-1">
+            <div className="mb-0.5 flex justify-end">
               <div
-                className={`flex h-7 w-7 items-center justify-center rounded-full text-xs font-bold transition-all ${
-                  isToday 
-                    ? "bg-indigo-600 text-white shadow-sm" 
-                    : "text-slate-600 group-hover:bg-slate-200"
+                className={`flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-bold transition-all ${
+                  isToday
+                    ? "bg-[#0176d3] text-white shadow-2xs"
+                    : "text-[#444444] group-hover:bg-[#e5e5e5]"
                 }`}
               >
                 {formatDayNumber(day)}
               </div>
             </div>
-            <div className="space-y-1">
-              {dayMeetings.slice(0, 4).map((meeting) => (
+            <div className="space-y-0.5">
+              {dayMeetings.slice(0, 2).map((meeting) => (
                 <MeetingChip key={meeting.id} meeting={meeting} onClick={onMeetingClick} />
               ))}
-              {dayMeetings.length > 4 ? (
-                <p className="px-1 pt-1 text-[11px] font-semibold text-slate-400 hover:text-slate-600">
-                  +{dayMeetings.length - 4} more
+              {dayMeetings.length > 2 ? (
+                <p className="px-1 text-[10px] font-semibold text-[#0176d3]">
+                  +{dayMeetings.length - 2} more
                 </p>
               ) : null}
             </div>
@@ -136,22 +136,22 @@ function WeekOrDayView({ activeDate, meetings, onMeetingClick, view, onCreateMee
   const today = new Date();
   const days = view === CALENDAR_VIEWS.DAY ? [activeDate] : buildWeekDays(activeDate);
   return (
-    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-      <div className="grid" style={{ gridTemplateColumns: `60px repeat(${days.length}, minmax(0, 1fr))` }}>
+    <div className="overflow-hidden rounded-lg border border-[#dddbda] bg-white shadow-2xs">
+      <div className="grid" style={{ gridTemplateColumns: `54px repeat(${days.length}, minmax(0, 1fr))` }}>
         {/* Header Left Corner */}
-        <div className="border-b border-slate-200 bg-slate-50 p-2" />
+        <div className="border-b border-[#dddbda] bg-[#fafaf9] p-1.5" />
         
         {/* Day Headers */}
         {days.map((day) => {
           const isToday = isSameDay(day, today);
           return (
-            <div key={day.toISOString()} className={`border-b border-l border-slate-200 bg-slate-50 p-3 text-center ${isToday ? "bg-indigo-50/50" : ""}`}>
-              <p className={`text-[11px] font-bold uppercase tracking-wider ${isToday ? "text-indigo-600" : "text-slate-500"}`}>
+            <div key={day.toISOString()} className={`border-b border-l border-[#dddbda] bg-[#fafaf9] p-2 text-center ${isToday ? "bg-[#eef4ff]/60" : ""}`}>
+              <p className={`text-[10px] font-bold uppercase tracking-wider ${isToday ? "text-[#0176d3]" : "text-[#706e6b]"}`}>
                 {formatWeekday(day, "short")}
               </p>
               <p
-                className={`mx-auto mt-1 flex h-8 w-8 items-center justify-center rounded-full text-sm font-bold ${
-                  isToday ? "bg-indigo-600 text-white shadow-sm" : "text-slate-700"
+                className={`mx-auto mt-0.5 flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold ${
+                  isToday ? "bg-[#0176d3] text-white shadow-2xs" : "text-[#181818]"
                 }`}
               >
                 {formatDayNumber(day)}
@@ -163,7 +163,7 @@ function WeekOrDayView({ activeDate, meetings, onMeetingClick, view, onCreateMee
         {/* Time Sidebar */}
         <div className="bg-white">
           {HOURS.map((hour) => (
-            <div key={hour} className="h-[50px] border-b border-slate-50 pr-2 pt-1 text-right text-[10px] font-semibold text-slate-400">
+            <div key={hour} className="h-[40px] border-b border-[#f3f2f2] pr-2 pt-1 text-right text-[10px] font-semibold text-[#706e6b]">
               {hour === 0 ? "" : `${hour}:00`}
             </div>
           ))}

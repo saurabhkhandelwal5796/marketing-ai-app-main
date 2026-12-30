@@ -420,6 +420,7 @@ export default function MarketingAnalysisOutput({
   initialTargetAudience = null,
   initialAiMessage = "",
   auditUserId = null,
+  onMilestonesCreated = null,
 }) {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState("plan");
@@ -532,7 +533,10 @@ export default function MarketingAnalysisOutput({
   const [formDueReason, setFormDueReason] = useState("");
   const [dueDateSuggesting, setDueDateSuggesting] = useState(false);
   const [formCampaignId, setFormCampaignId] = useState("");
+  const [formMilestoneId, setFormMilestoneId] = useState("");
   const [formCampaignName, setFormCampaignName] = useState("");
+  const [taskModalCampaigns, setTaskModalCampaigns] = useState([]);
+  const [taskModalMilestones, setTaskModalMilestones] = useState([]);
   const [formChannelTags, setFormChannelTags] = useState([]);
   const [formCampaignContext, setFormCampaignContext] = useState("");
 
@@ -618,6 +622,9 @@ export default function MarketingAnalysisOutput({
   const [milestoneDescription, setMilestoneDescription] = useState("");
   const [milestoneSuggestedTasks, setMilestoneSuggestedTasks] = useState([]);
   const [milestoneReviewMilestones, setMilestoneReviewMilestones] = useState([]);
+  const [milestonePreChatMessages, setMilestonePreChatMessages] = useState([]);
+  const [milestonePreChatInput, setMilestonePreChatInput] = useState("");
+  const [milestonePreChatLoading, setMilestonePreChatLoading] = useState(false);
   const [milestoneChatMessages, setMilestoneChatMessages] = useState([]);
   const [milestoneChatInput, setMilestoneChatInput] = useState("");
   const [milestoneChatLoading, setMilestoneChatLoading] = useState(false);
@@ -1253,7 +1260,119 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
     }
   };
 
-  const openMilestoneModal = async () => {
+  const collectSelectedPlanSteps = () => {
+    const marketingPlanSelectedSteps = Array.isArray(marketingPlan)
+      ? marketingPlan
+          .filter((p) => selectedStepIds.includes(p?.id))
+          .map((p) => ({
+            id: p?.id,
+            title: String(p?.title || ""),
+            explanation: String(p?.explanation || p?.description || ""),
+            tags: Array.isArray(p?.tags) ? p.tags : [],
+          }))
+      : [];
+
+    const selectedMarketingPlansSelectedSteps = Array.from(selectedDetailIds).map((pointId) => {
+      const detail = marketingDetails.find((d) => String(d?.id || "") === String(pointId)) || null;
+      const saved = persistedSelectedContentByPointId[pointId] || null;
+      return {
+        id: pointId,
+        title: String(detail?.title || saved?.title || ""),
+        explanation: String(detail?.explanation || saved?.explanation || ""),
+        tags: Array.isArray(detail?.tags) ? detail.tags : Array.isArray(saved?.tags) ? saved.tags : [],
+      };
+    });
+
+    const selectedPlanStepsById = new Map();
+    for (const p of marketingPlanSelectedSteps) {
+      if (!p?.id) continue;
+      selectedPlanStepsById.set(String(p.id), p);
+    }
+    for (const p of selectedMarketingPlansSelectedSteps) {
+      if (!p?.id) continue;
+      selectedPlanStepsById.set(String(p.id), p);
+    }
+    return Array.from(selectedPlanStepsById.values());
+  };
+
+  const openMilestoneModal = () => {
+    milestoneAiAbortRef.current?.abort();
+    milestoneChatAbortRef.current?.abort();
+    milestoneAiAbortRef.current = null;
+    milestoneChatAbortRef.current = null;
+    setMilestoneModalError("");
+    setMilestoneReviewMilestones([]);
+    setMilestoneAiLoading(false);
+    setMilestoneModalSaving(false);
+    setMilestoneModalOpen(true);
+    setMilestonePreChatMessages([]);
+    setMilestonePreChatInput("");
+    setMilestonePreChatLoading(false);
+    setMilestoneChatMessages([]);
+    setMilestoneChatInput("");
+    setMilestoneChatLoading(false);
+    setMilestonePlanConfirmed(false);
+    setExpandedMilestoneIds(new Set());
+    setPlanUpdatedFlash(false);
+    setEditingTaskId(null);
+    setEditingMilestoneTmpId(null);
+  };
+
+  const submitMilestonePreChat = async (overrideMessage = null) => {
+    if (milestoneChatAbortRef.current) {
+      milestoneChatAbortRef.current.abort();
+      milestoneChatAbortRef.current = null;
+      setMilestonePreChatLoading(false);
+      return;
+    }
+
+    const userMessage = String(overrideMessage !== null ? overrideMessage : milestonePreChatInput).trim();
+    if (!userMessage) return;
+
+    setMilestonePreChatLoading(true);
+    setMilestoneModalError("");
+    const controller = new AbortController();
+    milestoneChatAbortRef.current = controller;
+
+    const priorMessages = milestonePreChatMessages;
+    setMilestonePreChatMessages((prev) => [...prev, { role: "user", content: userMessage }]);
+    if (overrideMessage === null) setMilestonePreChatInput("");
+
+    try {
+      const selectedPlanSteps = collectSelectedPlanSteps();
+      const res = await fetch("/api/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          step: "milestone_pre_chat",
+          company,
+          campaign,
+          website,
+          description,
+          selectedPlanSteps,
+          userMessage,
+          chatHistory: [...priorMessages, { role: "user", content: userMessage }],
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || data?.error) throw new Error(data?.error || "Failed to talk with AI.");
+      setMilestonePreChatMessages((prev) => [
+        ...prev,
+        { role: "assistant", content: String(data?.reply || "Got it! Click Generate Milestones & Tasks whenever you're ready.") },
+      ]);
+    } catch (e) {
+      if (e?.name === "AbortError") return;
+      setMilestoneModalError(e?.message || "Failed to talk with AI.");
+    } finally {
+      if (milestoneChatAbortRef.current === controller) {
+        milestoneChatAbortRef.current = null;
+        setMilestonePreChatLoading(false);
+      }
+    }
+  };
+
+  const generateMilestonePlanFromChat = async () => {
     if (milestoneAiAbortRef.current) {
       milestoneAiAbortRef.current.abort();
       milestoneAiAbortRef.current = null;
@@ -1263,11 +1382,6 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
     setMilestoneModalError("");
     setMilestoneReviewMilestones([]);
     setMilestoneAiLoading(true);
-    setMilestoneModalSaving(false);
-    setMilestoneModalOpen(true);
-    setMilestoneChatMessages([]);
-    setMilestoneChatInput("");
-    setMilestoneChatLoading(false);
     setMilestonePlanConfirmed(false);
     setExpandedMilestoneIds(new Set());
     setPlanUpdatedFlash(false);
@@ -1280,41 +1394,7 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
     try {
       if (!campaignId) throw new Error("Campaign is required to generate milestones.");
 
-      const marketingPlanSelectedSteps = Array.isArray(marketingPlan)
-        ? marketingPlan
-            .filter((p) => selectedStepIds.includes(p?.id))
-            .map((p) => ({
-              id: p?.id,
-              title: String(p?.title || ""),
-              explanation: String(p?.explanation || p?.description || ""),
-              tags: Array.isArray(p?.tags) ? p.tags : [],
-            }))
-        : [];
-
-      const selectedMarketingPlansSelectedSteps = Array.from(selectedDetailIds).map((pointId) => {
-        const detail = marketingDetails.find((d) => String(d?.id || "") === String(pointId)) || null;
-        const saved = persistedSelectedContentByPointId[pointId] || null;
-        return {
-          id: pointId,
-          title: String(detail?.title || saved?.title || ""),
-          explanation: String(detail?.explanation || saved?.explanation || ""),
-          tags: Array.isArray(detail?.tags) ? detail.tags : Array.isArray(saved?.tags) ? saved.tags : [],
-        };
-      });
-
-      // Deduplicate by point id, keeping Selected Marketing Plans content if present (user-edited version).
-      const selectedPlanStepsById = new Map();
-      for (const p of marketingPlanSelectedSteps) {
-        if (!p?.id) continue;
-        selectedPlanStepsById.set(String(p.id), p);
-      }
-      for (const p of selectedMarketingPlansSelectedSteps) {
-        if (!p?.id) continue;
-        selectedPlanStepsById.set(String(p.id), p);
-      }
-      const selectedPlanSteps = Array.from(selectedPlanStepsById.values());
-
-      // Provide a stable start_date; AI decides duration/end_date itself.
+      const selectedPlanSteps = collectSelectedPlanSteps();
       const start = ymd(new Date());
 
       const res = await fetch("/api/generate", {
@@ -1328,6 +1408,7 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
           website,
           description,
           selectedPlanSteps,
+          preChatHistory: milestonePreChatMessages,
           today: start,
         }),
       });
@@ -1350,6 +1431,7 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
             ? m.tasks.map((t, tIdx) => ({
                 tmpId: `${Date.now()}-${idx}-${tIdx}`,
                 title: String(t?.title || `Task ${tIdx + 1}`),
+                description: String(t?.description || ""),
                 task_type: String(t?.task_type || t?.taskType || "Generic Task"),
               }))
             : [],
@@ -1391,7 +1473,11 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
         description: m.description,
         start_date: m.start_date,
         end_date: m.end_date,
-        tasks: (m.tasks || []).map((t) => ({ title: t.title, task_type: t.task_type })),
+        tasks: (m.tasks || []).map((t) => ({
+          title: t.title,
+          description: t.description || "",
+          task_type: t.task_type,
+        })),
       }));
 
       // Build selected plan steps context for full AI context (FIX 4)
@@ -1443,6 +1529,7 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
             ? m.tasks.map((t, tIdx) => ({
                 tmpId: `${Date.now()}-${idx}-${tIdx}`,
                 title: String(t?.title || `Task ${tIdx + 1}`),
+                description: String(t?.description || ""),
                 task_type: String(t?.task_type || t?.taskType || "Generic Task"),
               }))
             : [],
@@ -1514,6 +1601,7 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               title,
+              description: String(t?.description || "").trim(),
               task_type: String(t?.task_type || "Generic Task"),
               assignee_id: assigneeId,
               status: "Not Started",
@@ -1527,6 +1615,7 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
       }
 
       await loadMilestones();
+      await onMilestonesCreated?.();
       if (createdIds.length) setSelectedCampaignMilestoneId(createdIds[0]);
       setMilestoneModalOpen(false);
       showToast("success", "Milestones created successfully.");
@@ -1555,9 +1644,24 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
     setFormDueDate("");
     setFormDueReason("");
     setFormCampaignId("");
+    setFormMilestoneId("");
     setFormCampaignName("");
     setFormChannelTags([]);
     setFormCampaignContext(campaignContext);
+  };
+
+  const loadTaskModalLookups = async () => {
+    try {
+      const [cRes, mRes] = await Promise.all([
+        fetch("/api/campaigns?all=true"),
+        fetch("/api/milestones"),
+      ]);
+      const [cData, mData] = await Promise.all([cRes.json().catch(() => ({})), mRes.json().catch(() => ({}))]);
+      if (cRes.ok && Array.isArray(cData?.campaigns)) setTaskModalCampaigns(cData.campaigns);
+      if (mRes.ok && Array.isArray(mData?.milestones)) setTaskModalMilestones(mData.milestones);
+    } catch {
+      // non-critical lookup fallback
+    }
   };
 
   const openCreateTaskModal = (prefill = null) => {
@@ -1565,12 +1669,14 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
     setTaskModalError("");
     resetTaskForm();
     setFormCampaignId(campaignId || "");
+    setFormMilestoneId("");
     setFormCampaignName(String(campaign || "").trim());
     if (prefill) {
       if (typeof prefill.title === "string") setFormTitle(prefill.title);
       if (typeof prefill.task_type === "string") setFormTaskType(prefill.task_type);
       if (typeof prefill.priority === "string") setFormPriority(prefill.priority);
     }
+    loadTaskModalLookups();
     setTaskModalOpen(true);
   };
 
@@ -1586,9 +1692,11 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
     setFormDueDate(t.due_date || "");
     setFormDueReason("");
     setFormCampaignId(t.campaign_id || "");
+    setFormMilestoneId(t.milestone_id || "");
     setFormCampaignName("");
     setFormChannelTags(Array.isArray(t.channel_tags) ? t.channel_tags : []);
     setFormCampaignContext(t.campaign_context || "");
+    loadTaskModalLookups();
     setTaskModalOpen(true);
   };
 
@@ -1669,13 +1777,33 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
       };
 
       if (taskModalMode === "create") {
-        const res = await fetch("/api/tasks", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-        const data = await res.json();
-        if (!res.ok || data?.error) throw new Error(data?.error || "Failed to create task.");
+        if (formMilestoneId) {
+          const res = await fetch(`/api/milestones/${encodeURIComponent(formMilestoneId)}/tasks`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              title,
+              description: formDescription || "",
+              task_type: formTaskType,
+              priority: formPriority,
+              status: "Not Started",
+              assignee_id: formAssigneeId || null,
+              due_date: formDueDate || null,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok || data?.error) throw new Error(data?.error || "Failed to create milestone task.");
+          await loadMilestones();
+          await onMilestonesCreated?.();
+        } else {
+          const res = await fetch("/api/tasks", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          const data = await res.json();
+          if (!res.ok || data?.error) throw new Error(data?.error || "Failed to create task.");
+        }
         setTaskModalOpen(false);
         showToast("success", "Task created successfully.", "top-center", "salesforce");
         if (auditUserId) {
@@ -2278,11 +2406,11 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
   }, [generatePostOpen]);
 
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white shadow-sm">
+    <section className="rounded-lg border border-[#dddbda] bg-white shadow-2xs">
       {toast ? (
         <div
           className={cx(
-            "fixed z-[70] rounded-xl border px-4 py-3 text-sm font-semibold shadow-lg",
+            "fixed z-[70] rounded-lg border px-3.5 py-2.5 text-xs font-semibold shadow-lg",
             toast.position === "top-center"
               ? "left-1/2 top-4 -translate-x-1/2"
               : toast.position === "top"
@@ -2294,25 +2422,20 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
                 : "border-emerald-200 bg-emerald-50 text-emerald-800"
               : toast.type === "error"
               ? "border-red-200 bg-red-50 text-red-800"
-              : "border-slate-200 bg-white text-slate-800"
+              : "border-[#dddbda] bg-white text-[#181818]"
           )}
         >
           {toast.message}
         </div>
       ) : null}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
-        <div>
-          <h3 className="text-base font-semibold text-slate-900">Marketing Analysis</h3>
-          <p className="mt-1 text-sm text-slate-500">
-            Generate detailed analysis, refine points with per-point threads, then assign tasks.
-          </p>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#dddbda] px-3 py-2">
+        <h3 className="text-xs font-bold uppercase tracking-wider text-[#032d60]">Marketing Analysis</h3>
         <div className="flex items-center gap-2">
           {hasMarketingPlan ? (
             <button
               onClick={handleGenerate}
               disabled={!loading && selectedStepIds.length === 0}
-              className="rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300"
+              className="h-8 rounded-md bg-[#0176d3] px-3.5 text-xs font-semibold text-white transition hover:bg-[#014486] disabled:cursor-not-allowed disabled:opacity-50"
             >
               {loading ? "Stop" : marketingDetails.length ? "Regenerate" : "Generate"}
             </button>
@@ -2322,21 +2445,21 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
             <button
               type="button"
               onClick={() => setMenuOpen((v) => !v)}
-              className="rounded-xl border border-slate-300 bg-white p-2 text-slate-700 hover:bg-slate-50"
+              className="h-8 rounded-md border border-[#dddbda] bg-white px-2 text-[#706e6b] hover:bg-[#f3f3f3] hover:text-[#181818]"
               title="Menu"
               aria-label="Menu"
             >
-              <MoreVertical size={18} />
+              <MoreVertical size={15} />
             </button>
             {menuOpen ? (
-              <div className="absolute right-0 top-full z-20 mt-2 w-44 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg">
+              <div className="absolute right-0 top-full z-20 mt-1.5 w-44 overflow-hidden rounded-md border border-[#dddbda] bg-white shadow-lg">
                 <button
                   type="button"
                   onClick={() => {
                     setMenuOpen(false);
                     router.push("/my-tasks");
                   }}
-                  className="w-full px-3 py-2 text-left text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                  className="w-full px-3 py-2 text-left text-xs font-semibold text-[#181818] hover:bg-[#f3f3f3]"
                 >
                   View My Tasks
                 </button>
@@ -2346,7 +2469,7 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
                     setMenuOpen(false);
                     router.push("/saved-plans");
                   }}
-                  className="w-full px-3 py-2 text-left text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                  className="w-full px-3 py-2 text-left text-xs font-semibold text-[#181818] hover:bg-[#f3f3f3]"
                 >
                   Campaign History
                 </button>
@@ -2357,15 +2480,15 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
       </div>
 
       {loading && activeTab !== "details" ? (
-        <div className="border-b border-slate-200 bg-slate-50 px-5 py-3">
+        <div className="border-b border-[#dddbda] bg-[#fafaf9] px-4 py-2.5">
           <ThinkingDisplay preset="marketing_analysis" />
         </div>
       ) : null}
 
       <div className="max-h-[720px] overflow-y-auto">
-        <div className="sticky top-0 z-10 border-b border-slate-200 bg-white/95 px-5 py-3 backdrop-blur">
-          <div className="flex items-center justify-between gap-3">
-            <div className="inline-flex items-center gap-2 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm">
+        <div className="sticky top-0 z-10 border-b border-[#dddbda] bg-white/95 px-4 py-2 backdrop-blur">
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1 rounded-md border border-[#dddbda] bg-[#f3f3f3] p-0.5">
               {visibleTabs.map((tab) => {
                 const Icon = tab.icon;
                 const active = activeTab === tab.id;
@@ -2374,13 +2497,13 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
                     key={tab.id}
                     onClick={() => setActiveTab(tab.id)}
                     className={cx(
-                      "inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2 text-sm font-semibold transition",
+                      "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded px-3 py-1 text-xs font-semibold transition",
                       active
-                        ? "bg-blue-600 text-white shadow-sm"
-                        : "bg-white text-slate-700 hover:bg-slate-50"
+                        ? "bg-white text-[#0176d3] shadow-2xs"
+                        : "text-[#706e6b] hover:text-[#181818]"
                     )}
                   >
-                    <Icon size={16} />
+                    <Icon size={14} />
                     {tab.label}
                   </button>
                 );
@@ -3928,15 +4051,59 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
                     {formDueReason ? <p className="mt-1 text-xs italic text-slate-500">{formDueReason}</p> : null}
                   </div>
 
-                  <label className="block md:col-span-2">
+                  <label className="block">
                     <span className="text-xs font-semibold text-slate-700">Campaign</span>
-                    <input
-                      value={formCampaignName || "—"}
-                      disabled
+                    <select
+                      value={formCampaignId || ""}
+                      onChange={(e) => {
+                        const newCid = e.target.value;
+                        const allMs = taskModalMilestones.length ? taskModalMilestones : campaignMilestones;
+                        const curMs = allMs.find((m) => m.id === formMilestoneId);
+                        const keepMs =
+                          !formMilestoneId || !newCid || curMs?.campaign_id === newCid;
+                        setFormCampaignId(newCid);
+                        if (!keepMs) setFormMilestoneId("");
+                      }}
                       className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                      style={{ color: "#000000" }}
-                      placeholder="Campaign"
-                    />
+                    >
+                      <option value="">None (No Campaign / Separate Task)</option>
+                      {campaignId && !taskModalCampaigns.some((c) => c.id === campaignId) ? (
+                        <option value={campaignId}>{campaign || formCampaignName || "Current Campaign"}</option>
+                      ) : null}
+                      {taskModalCampaigns.map((c) => (
+                        <option key={`tm-camp-${c.id}`} value={c.id}>
+                          {c.campaign_no || c.auto_number ? `${c.campaign_no || c.auto_number} · ` : ""}
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block">
+                    <span className="text-xs font-semibold text-slate-700">Milestone</span>
+                    <select
+                      value={formMilestoneId || ""}
+                      disabled={taskModalMode === "edit"}
+                      onChange={(e) => {
+                        const newMid = e.target.value;
+                        const allMs = taskModalMilestones.length ? taskModalMilestones : campaignMilestones;
+                        const matched = allMs.find((m) => m.id === newMid);
+                        setFormMilestoneId(newMid);
+                        if (matched?.campaign_id) setFormCampaignId(matched.campaign_id);
+                      }}
+                      className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-100 disabled:text-slate-500"
+                    >
+                      <option value="">None (No Milestone)</option>
+                      {(taskModalMilestones.length ? taskModalMilestones : campaignMilestones)
+                        .filter((m) => !formCampaignId || m.campaign_id === formCampaignId)
+                        .map((m) => (
+                          <option key={`tm-ms-${m.id}`} value={m.id}>
+                            {m.auto_number ? `${m.auto_number} · ` : ""}
+                            {m.title}
+                            {!formCampaignId && m.campaign_name && m.campaign_name !== "-" ? ` (${m.campaign_name})` : ""}
+                          </option>
+                        ))}
+                    </select>
                   </label>
 
                   <div className="md:col-span-2">
@@ -4652,12 +4819,19 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
       ) : null}
 
       {milestoneModalOpen ? (
-        <div className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="w-full max-w-2xl rounded-2xl bg-white shadow-2xl">
-            <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">
-              <div>
-                <p className="text-base font-semibold text-slate-900">Create Milestone with AI</p>
-                <p className="mt-1 text-sm text-slate-500">AI will generate a milestone plan for your campaign.</p>
+        <div className="fixed inset-0 z-[75] flex items-center justify-center bg-[#032d60]/40 p-4 backdrop-blur-[1px]">
+          <div className="w-full max-w-2xl overflow-hidden rounded-lg border border-[#dddbda] bg-white shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-[#dddbda] bg-[#fafaf9] px-5 py-3.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[#0176d3] text-white">
+                  <Wand2 size={15} />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[15px] font-bold text-[#032d60]">Create Milestone with AI</p>
+                  <p className="mt-0.5 text-[11px] text-[#706e6b]">
+                    AI generates a structured campaign milestone plan you can refine and assign before saving.
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
@@ -4670,60 +4844,66 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
                   setMilestoneChatLoading(false);
                   setMilestoneModalOpen(false);
                 }}
-                className="rounded-xl border border-slate-300 bg-white p-2 text-slate-700 hover:bg-slate-50"
+                className="rounded border border-[#dddbda] bg-white p-1.5 text-[#706e6b] transition hover:bg-[#f3f2f2] hover:text-[#181818]"
+                title="Close"
               >
-                <X size={16} />
+                <X size={15} />
               </button>
             </div>
 
-            <div className="max-h-[80vh] overflow-y-auto px-5 py-4">
+            <div className="max-h-[78vh] overflow-y-auto px-5 py-4">
               {milestoneModalError ? (
-                <div className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm font-semibold text-red-800">
+                <div className="mb-3 rounded border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">
                   {milestoneModalError}
                 </div>
               ) : null}
 
               {/* AI Loading State with typing indicator */}
               {milestoneAiLoading ? (
-                <div className="rounded-xl border border-slate-200 bg-white p-6">
-                  <p className="text-sm font-semibold text-slate-900 text-center">Generating milestone plan</p>
+                <div className="rounded-md border border-[#bae0ff] bg-[#f4f9ff] p-6">
+                  <p className="text-center text-sm font-semibold text-[#032d60]">Generating milestone plan with AI</p>
                   <div className="mt-3 flex justify-center">
-                    <ThinkingDisplay preset="milestone_generate" className="justify-center" />
+                    <ThinkingDisplay preset="milestone_generate" className="justify-center text-xs text-[#0176d3]" />
                   </div>
                   <div className="mt-4 flex justify-center">
                     <button
                       type="button"
-                      onClick={openMilestoneModal}
-                      className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-800"
+                      onClick={generateMilestonePlanFromChat}
+                      className="rounded-full bg-[#0176d3] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-[#014486]"
                     >
                       Stop
                     </button>
                   </div>
                 </div>
               ) : milestoneReviewMilestones.length ? (
-                <div className="space-y-4" style={{ animation: "fadeIn 0.4s ease-out" }}>
+                <div className="space-y-3.5" style={{ animation: "fadeIn 0.4s ease-out" }}>
                   <style>{`@keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }`}</style>
 
                   {/* Plan updated flash */}
                   {planUpdatedFlash && (
-                    <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 text-center" style={{ animation: "fadeIn 0.3s ease-out" }}>
+                    <div className="rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-center text-xs font-semibold text-emerald-700" style={{ animation: "fadeIn 0.3s ease-out" }}>
                       ✓ Plan updated successfully
                     </div>
                   )}
 
                   {/* AI Plan Summary Card — expandable */}
-                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-                    <p className="text-sm font-semibold text-slate-900 mb-3">Here is what I have planned:</p>
+                  <div className="rounded-md border border-[#dddbda] bg-[#fafaf9] p-4">
+                    <div className="mb-2.5 flex items-center justify-between gap-2">
+                      <p className="text-xs font-bold uppercase tracking-wider text-[#032d60]">AI Milestone Roadmap ({milestoneReviewMilestones.length})</p>
+                      <span className="text-[11px] text-[#706e6b]">
+                        {formatMilestoneDate(milestoneReviewMilestones[0]?.start_date)} → {formatMilestoneDate(milestoneReviewMilestones[milestoneReviewMilestones.length - 1]?.end_date)}
+                      </span>
+                    </div>
                     <div className="space-y-2">
                       {milestoneReviewMilestones.map((m, idx) => {
-                        const borderColors = ["border-l-blue-500", "border-l-purple-500", "border-l-violet-500", "border-l-indigo-500", "border-l-teal-500", "border-l-cyan-500", "border-l-sky-500", "border-l-emerald-500"];
-                        const borderColor = idx === 0 ? "border-l-blue-500" : idx === milestoneReviewMilestones.length - 1 ? "border-l-teal-500" : borderColors[Math.min(idx, borderColors.length - 1)];
+                        const borderColors = ["border-l-[#0176d3]", "border-l-[#6366f1]", "border-l-[#0284c7]", "border-l-[#0d9488]", "border-l-[#2563eb]", "border-l-[#059669]"];
+                        const borderColor = idx === 0 ? "border-l-[#0176d3]" : idx === milestoneReviewMilestones.length - 1 ? "border-l-[#0d9488]" : borderColors[Math.min(idx, borderColors.length - 1)];
                         const isExpanded = expandedMilestoneIds.has(m.tmpId);
                         return (
-                          <div key={m.tmpId} className={`rounded-lg border border-slate-200 border-l-4 ${borderColor} bg-white overflow-hidden transition-all`}>
+                          <div key={m.tmpId} className={`rounded border border-[#dddbda] border-l-4 ${borderColor} bg-white overflow-hidden transition-all`}>
                             {/* Clickable header */}
                             <div
-                              className="flex items-center justify-between gap-2 px-4 py-3 cursor-pointer hover:bg-slate-50/50 transition-colors"
+                              className="flex items-center justify-between gap-2 px-3.5 py-2.5 cursor-pointer hover:bg-[#fafaf9] transition-colors"
                               onClick={() => {
                                 setExpandedMilestoneIds((prev) => {
                                   const next = new Set(prev);
@@ -4735,135 +4915,244 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
                             >
                               <div className="flex-1 min-w-0">
                                 <div className="flex items-center gap-2">
-                                  {/* <span className="text-xs font-bold text-slate-400">{String(idx + 1).padStart(2, "0")}.</span> */}
-                                  {/* <span className="text-sm font-semibold text-slate-900">{m.title}</span> */}
-                                  <div className="flex items-center gap-2">
-  <span className="text-xs font-bold text-slate-400">{String(idx + 1).padStart(2, "0")}.</span>
-  {editingMilestoneTmpId === m.tmpId ? (
-    <input
-      autoFocus
-      value={editingMilestoneTitleDraft}
-      onChange={(e) => setEditingMilestoneTitleDraft(e.target.value)}
-      onBlur={() => {
-        const val = editingMilestoneTitleDraft.trim();
-        if (val) setMilestoneReviewMilestones((prev) =>
-          prev.map((ms) => ms.tmpId === m.tmpId ? { ...ms, title: val } : ms)
-        );
-        setEditingMilestoneTmpId(null);
-      }}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") e.currentTarget.blur();
-        if (e.key === "Escape") setEditingMilestoneTmpId(null);
-      }}
-      onClick={(e) => e.stopPropagation()}
-      className="rounded-md border border-blue-400 px-2 py-0.5 text-sm font-semibold text-slate-900 outline-none focus:ring-2 focus:ring-blue-100"
-    />
-  ) : (
-    <>
-      <span className="text-sm font-semibold text-slate-900">{m.title}</span>
-      <button
-        type="button"
-        onClick={(e) => { e.stopPropagation(); setEditingMilestoneTmpId(m.tmpId); setEditingMilestoneTitleDraft(m.title); }}
-        className="rounded p-0.5 text-slate-400 hover:text-slate-700 shrink-0"
-        title="Edit milestone title"
-      >
-        <Pencil size={12} />
-      </button>
-    </>
-  )}
-</div>
-
+                                  <span className="text-[11px] font-bold text-[#706e6b]">{String(idx + 1).padStart(2, "0")}.</span>
+                                  {editingMilestoneTmpId === m.tmpId ? (
+                                    <input
+                                      autoFocus
+                                      value={editingMilestoneTitleDraft}
+                                      onChange={(e) => setEditingMilestoneTitleDraft(e.target.value)}
+                                      onBlur={() => {
+                                        const val = editingMilestoneTitleDraft.trim();
+                                        if (val) setMilestoneReviewMilestones((prev) =>
+                                          prev.map((ms) => ms.tmpId === m.tmpId ? { ...ms, title: val } : ms)
+                                        );
+                                        setEditingMilestoneTmpId(null);
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === "Enter") e.currentTarget.blur();
+                                        if (e.key === "Escape") setEditingMilestoneTmpId(null);
+                                      }}
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="rounded border border-[#0176d3] px-2 py-0.5 text-xs font-semibold text-[#181818] outline-none focus:ring-1 focus:ring-[#0176d3]/30"
+                                    />
+                                  ) : (
+                                    <>
+                                      <span className="text-xs font-semibold text-[#181818]">{m.title}</span>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => { e.stopPropagation(); setEditingMilestoneTmpId(m.tmpId); setEditingMilestoneTitleDraft(m.title); }}
+                                        className="rounded p-0.5 text-[#706e6b] hover:text-[#0176d3] shrink-0"
+                                        title="Edit milestone title"
+                                      >
+                                        <Pencil size={12} />
+                                      </button>
+                                    </>
+                                  )}
                                 </div>
-                                <div className="mt-1 flex items-center gap-3 text-xs text-slate-500">
+                                <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[#706e6b]">
                                   <span>{formatMilestoneDate(m.start_date)} → {formatMilestoneDate(m.end_date)}</span>
                                   <span>•</span>
                                   <span>{m.tasks?.length || 0} tasks</span>
                                 </div>
                               </div>
-                              {isExpanded ? <ChevronUp size={14} className="text-slate-400 shrink-0" /> : <ChevronDown size={14} className="text-slate-400 shrink-0" />}
+                              {isExpanded ? <ChevronUp size={14} className="text-[#706e6b] shrink-0" /> : <ChevronDown size={14} className="text-[#706e6b] shrink-0" />}
                             </div>
 
-                            {/* Expanded tasks list */}
+                            {/* Expanded milestone details + tasks manual editor */}
                             {isExpanded && (
-                              <div className="border-t border-slate-100 px-4 py-3 space-y-1.5" style={{ animation: "fadeIn 0.2s ease-out" }}>
-                                {(m.tasks || []).map((t) => {
-                                  const isEditing = editingTaskId === t.tmpId;
-                                  return (
-                                    <div key={t.tmpId} className="flex items-center gap-2 rounded-lg bg-slate-50 px-3 py-2 group">
-                                      <div className="h-1.5 w-1.5 rounded-full bg-slate-300 shrink-0" />
-                                      {isEditing ? (
-                                        <input
-                                          autoFocus
-                                          defaultValue={t.title}
-                                          onBlur={(e) => {
-                                            const newTitle = e.target.value.trim();
-                                            if (newTitle && newTitle !== t.title) {
+                              <div className="border-t border-[#f3f2f2] px-3.5 py-2.5 space-y-2.5" style={{ animation: "fadeIn 0.2s ease-out" }}>
+                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                  <div>
+                                    <label className="block text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">Start Date</label>
+                                    <input
+                                      type="date"
+                                      value={m.start_date || ""}
+                                      onChange={(e) =>
+                                        setMilestoneReviewMilestones((prev) =>
+                                          prev.map((ms) => (ms.tmpId === m.tmpId ? { ...ms, start_date: e.target.value } : ms))
+                                        )
+                                      }
+                                      className="mt-0.5 h-7 w-full rounded border border-[#dddbda] bg-white px-2 text-xs text-[#181818] outline-none focus:border-[#0176d3]"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">Due Date</label>
+                                    <input
+                                      type="date"
+                                      value={m.end_date || ""}
+                                      onChange={(e) =>
+                                        setMilestoneReviewMilestones((prev) =>
+                                          prev.map((ms) => (ms.tmpId === m.tmpId ? { ...ms, end_date: e.target.value } : ms))
+                                        )
+                                      }
+                                      className="mt-0.5 h-7 w-full rounded border border-[#dddbda] bg-white px-2 text-xs text-[#181818] outline-none focus:border-[#0176d3]"
+                                    />
+                                  </div>
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">Milestone Description</label>
+                                  <textarea
+                                    rows={2}
+                                    value={m.description || ""}
+                                    onChange={(e) =>
+                                      setMilestoneReviewMilestones((prev) =>
+                                        prev.map((ms) => (ms.tmpId === m.tmpId ? { ...ms, description: e.target.value } : ms))
+                                      )
+                                    }
+                                    className="mt-0.5 w-full rounded border border-[#dddbda] bg-white px-2 py-1 text-xs text-[#181818] outline-none focus:border-[#0176d3]"
+                                  />
+                                </div>
+                                <div className="space-y-1.5">
+                                  {(m.tasks || []).map((t) => {
+                                    const isEditing = editingTaskId === t.tmpId;
+                                    return (
+                                      <div key={t.tmpId} className="rounded border border-[#f3f2f2] bg-[#fafaf9] px-2.5 py-2 space-y-1.5 group">
+                                        <div className="flex items-center gap-2">
+                                          <div className="h-1.5 w-1.5 rounded-full bg-[#0176d3] shrink-0" />
+                                          {isEditing ? (
+                                            <input
+                                              autoFocus
+                                              defaultValue={t.title}
+                                              onBlur={(e) => {
+                                                const newTitle = e.target.value.trim();
+                                                if (newTitle && newTitle !== t.title) {
+                                                  setMilestoneReviewMilestones((prev) =>
+                                                    prev.map((ms) =>
+                                                      ms.tmpId === m.tmpId
+                                                        ? { ...ms, tasks: ms.tasks.map((tk) => (tk.tmpId === t.tmpId ? { ...tk, title: newTitle } : tk)) }
+                                                        : ms
+                                                    )
+                                                  );
+                                                }
+                                                setEditingTaskId(null);
+                                              }}
+                                              onKeyDown={(e) => {
+                                                if (e.key === "Enter") e.target.blur();
+                                                if (e.key === "Escape") setEditingTaskId(null);
+                                              }}
+                                              className="flex-1 rounded border border-[#0176d3] bg-white px-2 py-0.5 text-xs text-[#181818] outline-none focus:ring-1 focus:ring-[#0176d3]/30"
+                                            />
+                                          ) : (
+                                            <>
+                                              <span className="flex-1 text-xs font-medium text-[#181818]">{t.title}</span>
+                                              <button
+                                                type="button"
+                                                onClick={(e) => { e.stopPropagation(); setEditingTaskId(t.tmpId); }}
+                                                className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-[#706e6b] hover:text-[#0176d3] transition"
+                                                title="Edit task title"
+                                              >
+                                                <Pencil size={12} />
+                                              </button>
+                                            </>
+                                          )}
+                                          <select
+                                            value={t.task_type || "Generic Task"}
+                                            onChange={(e) =>
                                               setMilestoneReviewMilestones((prev) =>
                                                 prev.map((ms) =>
                                                   ms.tmpId === m.tmpId
-                                                    ? { ...ms, tasks: ms.tasks.map((tk) => (tk.tmpId === t.tmpId ? { ...tk, title: newTitle } : tk)) }
+                                                    ? { ...ms, tasks: ms.tasks.map((tk) => (tk.tmpId === t.tmpId ? { ...tk, task_type: e.target.value } : tk)) }
+                                                    : ms
+                                                )
+                                              )
+                                            }
+                                            className="h-6 shrink-0 rounded border border-[#dddbda] bg-white px-1.5 text-[10px] font-semibold text-[#0176d3] outline-none"
+                                          >
+                                            {TASK_TYPES.map((tt) => (
+                                              <option key={tt} value={tt}>{tt}</option>
+                                            ))}
+                                          </select>
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setMilestoneReviewMilestones((prev) =>
+                                                prev.map((ms) =>
+                                                  ms.tmpId === m.tmpId
+                                                    ? { ...ms, tasks: ms.tasks.filter((tk) => tk.tmpId !== t.tmpId) }
                                                     : ms
                                                 )
                                               );
-                                            }
-                                            setEditingTaskId(null);
-                                          }}
-                                          onKeyDown={(e) => {
-                                            if (e.key === "Enter") e.target.blur();
-                                            if (e.key === "Escape") setEditingTaskId(null);
-                                          }}
-                                          className="flex-1 rounded-md border border-blue-300 bg-white px-2 py-1 text-xs text-slate-900 outline-none focus:ring-2 focus:ring-blue-100"
-                                        />
-                                      ) : (
-                                        <>
-                                          <span className="flex-1 text-xs text-slate-700">{t.title}</span>
-                                          <button
-                                            type="button"
-                                            onClick={(e) => { e.stopPropagation(); setEditingTaskId(t.tmpId); }}
-                                            className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-slate-400 hover:text-blue-500 transition"
-                                            title="Edit task title"
+                                            }}
+                                            className="rounded p-0.5 text-[#706e6b] hover:text-[#ba0517]"
+                                            title="Remove task"
                                           >
-                                            <Pencil size={12} />
+                                            <Trash2 size={12} />
                                           </button>
-                                        </>
-                                      )}
-                                      <span className="shrink-0 rounded-full bg-slate-200 px-1.5 py-0.5 text-[9px] font-semibold text-slate-500">{t.task_type}</span>
-                                    </div>
-                                  );
-                                })}
+                                        </div>
+                                        <textarea
+                                          rows={2}
+                                          value={t.description || ""}
+                                          onChange={(e) =>
+                                            setMilestoneReviewMilestones((prev) =>
+                                              prev.map((ms) =>
+                                                ms.tmpId === m.tmpId
+                                                  ? { ...ms, tasks: ms.tasks.map((tk) => (tk.tmpId === t.tmpId ? { ...tk, description: e.target.value } : tk)) }
+                                                  : ms
+                                              )
+                                            )
+                                          }
+                                          placeholder="Task description (editable manually or via AI)..."
+                                          className="w-full rounded border border-[#dddbda] bg-white px-2 py-1 text-[11px] leading-snug text-[#181818] outline-none focus:border-[#0176d3]"
+                                        />
+                                      </div>
+                                    );
+                                  })}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setMilestoneReviewMilestones((prev) =>
+                                        prev.map((ms) =>
+                                          ms.tmpId === m.tmpId
+                                            ? {
+                                                ...ms,
+                                                tasks: [
+                                                  ...(ms.tasks || []),
+                                                  {
+                                                    tmpId: `${Date.now()}-manual-${Math.random().toString(16).slice(2, 6)}`,
+                                                    title: "New Task",
+                                                    description: "",
+                                                    task_type: "Generic Task",
+                                                  },
+                                                ],
+                                              }
+                                            : ms
+                                        )
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-full border border-[#0176d3] bg-white px-2.5 py-0.5 text-[10px] font-semibold text-[#0176d3] hover:bg-[#eef4ff]"
+                                  >
+                                    + Add Task
+                                  </button>
+                                </div>
                               </div>
                             )}
                           </div>
                         );
                       })}
                     </div>
-                    <div className="mt-3 flex items-center gap-2 text-xs text-slate-500">
-                      <span>📅 {milestoneReviewMilestones.length} milestones</span>
-                      <span>•</span>
-                      <span>{formatMilestoneDate(milestoneReviewMilestones[0]?.start_date)} → {formatMilestoneDate(milestoneReviewMilestones[milestoneReviewMilestones.length - 1]?.end_date)}</span>
-                    </div>
 
                     {!milestonePlanConfirmed && (
-                      <p className="mt-3 text-xs text-slate-500 italic">Click a milestone to see tasks. Use the chat below to refine the plan.</p>
+                      <p className="mt-2.5 text-[11px] text-[#706e6b]">Click a milestone to review its tasks, or refine the plan with AI below.</p>
                     )}
                   </div>
 
                   {/* Conversation Panel — only shown before confirm */}
                   {!milestonePlanConfirmed && (
-                    <div className="rounded-xl border border-slate-200 bg-white p-4">
-                      <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-3">Refine the plan</p>
+                    <div className="rounded-md border border-[#dddbda] bg-white p-4">
+                      <p className="mb-2.5 text-[11px] font-bold uppercase tracking-wider text-[#032d60]">Refine the plan with AI</p>
 
                       {/* Chat messages */}
                       {milestoneChatMessages.length > 0 && (
-                        <div className="mb-3 max-h-48 overflow-y-auto space-y-2 rounded-lg bg-slate-50 p-3">
+                        <div className="mb-3 max-h-44 overflow-y-auto space-y-2 rounded border border-[#dddbda] bg-[#fafaf9] p-3">
                           {milestoneChatMessages.map((m, idx) => (
                             <div key={`chat-${idx}`} className={cx("flex", m.role === "user" ? "justify-end" : "justify-start")}>
                               <div
                                 className={cx(
-                                  "max-w-[85%] rounded-2xl px-3.5 py-2 text-xs leading-5",
+                                  "max-w-[85%] rounded-lg px-3 py-1.5 text-xs leading-5",
                                   m.role === "user"
-                                    ? "bg-slate-900 text-white"
-                                    : "border border-slate-200 bg-white text-slate-700"
+                                    ? "bg-[#0176d3] text-white"
+                                    : "border border-[#dddbda] bg-white text-[#181818]"
                                 )}
                               >
                                 {m.content}
@@ -4873,8 +5162,8 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
 
                           {milestoneChatLoading && (
                             <div className="flex justify-start">
-                              <div className="inline-flex items-center rounded-2xl border border-slate-200 bg-white px-3.5 py-2">
-                                <ThinkingDisplay preset="milestone_refine" className="text-xs" />
+                              <div className="inline-flex items-center rounded-lg border border-[#dddbda] bg-white px-3 py-1.5">
+                                <ThinkingDisplay preset="milestone_refine" className="text-xs text-[#0176d3]" />
                               </div>
                             </div>
                           )}
@@ -4888,18 +5177,18 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
                           value={milestoneChatInput}
                           onChange={(e) => setMilestoneChatInput(e.target.value)}
                           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submitMilestoneChatRefine(); } }}
-                          placeholder="Tell me what to change..."
-                          className="flex-1 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:opacity-60"
+                          placeholder="Tell AI what to adjust (e.g. shorter timeline, add webinar phase)..."
+                          className="flex-1 rounded border border-[#dddbda] bg-white px-3 py-2 text-xs text-[#181818] outline-none transition focus:border-[#0176d3] focus:ring-1 focus:ring-[#0176d3]/30 disabled:opacity-60"
                         />
                         <button
                           type="button"
                           onClick={submitMilestoneChatRefine}
                           disabled={!milestoneChatLoading && !String(milestoneChatInput || "").trim()}
-                          className="inline-flex items-center gap-2 whitespace-nowrap rounded-xl bg-slate-900 px-3 py-2.5 text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                          className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[#0176d3] bg-white px-3.5 py-2 text-xs font-semibold text-[#0176d3] transition hover:bg-[#eef6ff] disabled:cursor-not-allowed disabled:opacity-50"
                           title="Regenerate Milestone"
                         >
-                          <Wand2 size={16} />
-                          <span className="text-xs font-semibold">{milestoneChatLoading ? "Stop" : "Regenerate Milestone"}</span>
+                          <Wand2 size={14} />
+                          <span>{milestoneChatLoading ? "Stop" : "Refine Plan"}</span>
                         </button>
                       </div>
 
@@ -4907,64 +5196,22 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
                       <button
                         type="button"
                         onClick={() => setMilestonePlanConfirmed(true)}
-                        className="mt-3 w-full rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700"
+                        className="mt-3 w-full rounded-full bg-[#0176d3] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#014486]"
                       >
-                        Looks good, create milestones →
+                        Looks good, assign owners &amp; create →
                       </button>
                     </div>
                   )}
 
-
                   {/* Assignee selection — only shown after confirm */}
                   {milestonePlanConfirmed && (
-                    <div className="rounded-xl border border-slate-200 bg-white p-4" style={{ animation: "fadeIn 0.3s ease-out" }}>
-                      <p className="text-sm font-semibold text-slate-900 mb-3">Assign owners to each milestone:</p>
-                      <div className="space-y-3">
+                    <div className="rounded-md border border-[#dddbda] bg-white p-4" style={{ animation: "fadeIn 0.3s ease-out" }}>
+                      <p className="mb-3 text-xs font-bold uppercase tracking-wider text-[#032d60]">Assign owners to each milestone</p>
+                      <div className="space-y-2.5">
                         {milestoneReviewMilestones.map((m, idx) => (
-                          // <div key={m.tmpId} className="flex items-center gap-3">
-                          // <div key={m.tmpId} className="flex items-center justify-between gap-3">
-                             <div key={m.tmpId} className="flex items-center justify-between gap-3">
-
-                            <span className="text-xs font-bold text-slate-400 w-8">{String(idx + 1).padStart(2, "0")}.</span>
-                            <p className="flex-1 text-sm font-medium text-slate-700 truncate">{m.title}</p>
-                          
-{/* <div className="min-w-0 flex-1">
-  {editingMilestoneTmpId === m.tmpId ? (
-    <input
-      autoFocus
-      value={editingMilestoneTitleDraft}
-      onChange={(e) => setEditingMilestoneTitleDraft(e.target.value)}
-      onBlur={() => {
-        const val = editingMilestoneTitleDraft.trim();
-        if (val) setMilestoneReviewMilestones((prev) =>
-          prev.map((ms) => ms.tmpId === m.tmpId ? { ...ms, title: val } : ms)
-        );
-        setEditingMilestoneTmpId(null);
-      }}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") e.currentTarget.blur();
-        if (e.key === "Escape") setEditingMilestoneTmpId(null);
-      }}
-      className="w-full rounded-lg border border-blue-400 px-2 py-0.5 text-sm font-semibold text-slate-900 outline-none focus:ring-2 focus:ring-blue-100"
-    />
-  ) : (
-    <div className="flex items-center gap-1.5">
-      <p className="text-sm font-semibold text-slate-900 truncate">{m.title}</p>
-      <button
-        type="button"
-        // onClick={() => { setEditingMilestoneTmpId(m.tmpId); setEditingMilestoneTitleDraft(m.title); }}
-         onClick={(e) => { e.stopPropagation(); setEditingMilestoneTmpId(m.tmpId); setEditingMilestoneTitleDraft(m.title); }}
-        className="rounded p-0.5 text-slate-400 hover:text-slate-700 shrink-0"
-        title="Edit milestone title"
-      >
-        <Pencil size={13} />
-      </button>
-    </div>
-  )}
-</div> */}
-
-
-
+                          <div key={m.tmpId} className="flex items-center justify-between gap-3">
+                            <span className="w-7 text-[11px] font-bold text-[#706e6b]">{String(idx + 1).padStart(2, "0")}.</span>
+                            <p className="flex-1 truncate text-xs font-semibold text-[#181818]">{m.title}</p>
                             <select
                               value={m.assignee_id}
                               onChange={(e) =>
@@ -4972,8 +5219,7 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
                                   prev.map((x) => (x.tmpId === m.tmpId ? { ...x, assignee_id: e.target.value } : x))
                                 )
                               }
-                              // className="w-44 rounded-xl border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                              className="w-44 shrink-0 rounded-xl border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                              className="w-44 shrink-0 rounded border border-[#dddbda] bg-white px-2.5 py-1.5 text-xs text-[#181818] outline-none transition focus:border-[#0176d3] focus:ring-1 focus:ring-[#0176d3]/30"
                               disabled={usersLoading}
                             >
                               <option value="">{usersLoading ? "Loading..." : "Select assignee"}</option>
@@ -4989,29 +5235,123 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
                     </div>
                   )}
 
-                  {/* Start Over */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMilestoneReviewMilestones([]);
-                      setMilestoneModalError("");
-                      setMilestonePlanConfirmed(false);
-                      setMilestoneChatMessages([]);
-                      openMilestoneModal();
-                    }}
-                    className="text-xs font-medium text-slate-500 hover:text-slate-900 transition underline underline-offset-2"
-                  >
-                    Start over — regenerate plan
-                  </button>
+                  {/* Back to Talk with AI / Start Over */}
+                  <div className="flex flex-wrap items-center gap-4">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMilestoneReviewMilestones([]);
+                        setMilestoneModalError("");
+                        setMilestonePlanConfirmed(false);
+                        setMilestoneChatMessages([]);
+                      }}
+                      className="text-xs font-semibold text-[#0176d3] transition hover:underline underline-offset-2"
+                    >
+                      ← Back to Talk with AI
+                    </button>
+                    <button
+                      type="button"
+                      onClick={openMilestoneModal}
+                      className="text-xs font-medium text-[#706e6b] transition hover:text-[#181818] hover:underline underline-offset-2"
+                    >
+                      Reset &amp; start fresh
+                    </button>
+                  </div>
                 </div>
               ) : (
-                <div className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-500">
-                  No milestones were generated. Try again.
+                <div className="space-y-3">
+                  <div className="rounded-md border border-[#0176d3]/30 bg-gradient-to-br from-[#eef4ff] via-[#f7faff] to-[#fafaf9] p-4">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-bold uppercase tracking-wider text-[#032d60]">
+                          Step 1 — Talk with AI Before Generating
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-[#706e6b]">
+                          Share your timeline, focus channels, or specific deliverables—or generate right away.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="mb-3 max-h-52 space-y-2 overflow-y-auto rounded border border-[#dddbda] bg-white p-3">
+                      {milestonePreChatMessages.length === 0 ? (
+                        <div className="space-y-2">
+                          <div className="rounded-lg border border-[#dddbda] bg-[#fafaf9] px-3 py-2 text-xs text-[#181818]">
+                            Hi! Before I build your campaign milestone &amp; task roadmap{campaign ? ` for "${campaign}"` : ""}, tell me what you want to prioritize (duration, channels, team focus, or specific deliverables) — or click{" "}
+                            <span className="font-semibold text-[#0176d3]">Generate Milestones &amp; Tasks</span> below.
+                          </div>
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {[
+                              "Create a 1-month LinkedIn + cold email sprint",
+                              "Plan a 3-month phased campaign with weekly tasks",
+                              "Focus on content, landing pages, and webinars",
+                            ].map((chip) => (
+                              <button
+                                key={chip}
+                                type="button"
+                                disabled={milestonePreChatLoading}
+                                onClick={() => submitMilestonePreChat(chip)}
+                                className="rounded-full border border-[#0176d3]/30 bg-[#eef4ff] px-2.5 py-1 text-[11px] font-semibold text-[#0176d3] transition hover:bg-[#dcebff]"
+                              >
+                                {chip}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ) : (
+                        milestonePreChatMessages.map((msg, idx) => (
+                          <div key={`prechat-${idx}`} className={cx("flex", msg.role === "user" ? "justify-end" : "justify-start")}>
+                            <div
+                              className={cx(
+                                "max-w-[85%] rounded-lg px-3 py-1.5 text-xs leading-5",
+                                msg.role === "user"
+                                  ? "bg-[#0176d3] text-white"
+                                  : "border border-[#dddbda] bg-[#fafaf9] text-[#181818]"
+                              )}
+                            >
+                              {msg.content}
+                            </div>
+                          </div>
+                        ))
+                      )}
+                      {milestonePreChatLoading && (
+                        <div className="flex justify-start">
+                          <div className="inline-flex items-center rounded-lg border border-[#dddbda] bg-white px-3 py-1.5">
+                            <ThinkingDisplay preset="milestone_refine" className="text-xs text-[#0176d3]" />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={milestonePreChatInput}
+                        onChange={(e) => setMilestonePreChatInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !e.shiftKey) {
+                            e.preventDefault();
+                            submitMilestonePreChat();
+                          }
+                        }}
+                        placeholder="Talk to AI (e.g. 'Focus first 2 weeks on research & LinkedIn setup')..."
+                        className="flex-1 rounded border border-[#dddbda] bg-white px-3 py-2 text-xs text-[#181818] outline-none transition focus:border-[#0176d3] focus:ring-1 focus:ring-[#0176d3]/30"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => submitMilestonePreChat()}
+                        disabled={!milestonePreChatLoading && !String(milestonePreChatInput || "").trim()}
+                        className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-[#032d60] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#0176d3] disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Wand2 size={13} />
+                        <span>{milestonePreChatLoading ? "Stop" : "Chat with AI"}</span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
 
-            <div className="flex items-center justify-end gap-2 border-t border-slate-200 px-5 py-4">
+            <div className="flex items-center justify-end gap-2 border-t border-[#dddbda] bg-[#fafaf9] px-5 py-3">
               <button
                 type="button"
                 onClick={() => {
@@ -5021,24 +5361,35 @@ const [editingMilestoneTitleDraft, setEditingMilestoneTitleDraft] = useState("")
                   milestoneChatAbortRef.current = null;
                   setMilestoneAiLoading(false);
                   setMilestoneChatLoading(false);
+                  setMilestonePreChatLoading(false);
                   setMilestoneModalOpen(false);
                 }}
-                className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                className="rounded-full border border-[#747474] bg-white px-4 py-1.5 text-xs font-semibold text-[#0176d3] transition hover:bg-[#f3f2f2]"
               >
                 Cancel
               </button>
-              <button
-                type="button"
-                disabled={milestoneModalSaving || milestoneAiLoading || !milestoneReviewMilestones.length || !milestonePlanConfirmed}
-                onClick={createCampaignMilestonesFromReview}
-                className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {milestoneAiLoading ? (
-                  <>
-                    <ThinkingDisplay preset="milestone_generate" className="text-sm text-white" />
-                  </>
-                ) : milestoneModalSaving ? "Saving..." : "Save All Milestones"}
-              </button>
+              {!milestoneReviewMilestones.length && !milestoneAiLoading ? (
+                <button
+                  type="button"
+                  disabled={milestonePreChatLoading}
+                  onClick={generateMilestonePlanFromChat}
+                  className="inline-flex items-center gap-2 rounded-full bg-[#0176d3] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-[#014486] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Wand2 size={13} />
+                  {milestonePreChatMessages.length ? "Generate Milestones & Tasks from Chat" : "Generate Milestones & Tasks"}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={milestoneModalSaving || milestoneAiLoading || !milestoneReviewMilestones.length || !milestonePlanConfirmed}
+                  onClick={createCampaignMilestonesFromReview}
+                  className="inline-flex items-center gap-2 rounded-full bg-[#0176d3] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-[#014486] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {milestoneAiLoading ? (
+                    <ThinkingDisplay preset="milestone_generate" className="text-xs text-white" />
+                  ) : milestoneModalSaving ? "Saving..." : "Save All Milestones"}
+                </button>
+              )}
             </div>
           </div>
         </div>

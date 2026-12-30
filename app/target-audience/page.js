@@ -6,6 +6,8 @@ import { useSearchParams } from "next/navigation";
 import { ChevronDown, Globe, Link, Mail, Phone, Search, Users, X } from "lucide-react";
 import { motion } from "framer-motion";
 import ThinkingDisplay from "../../components/ThinkingDisplay";
+import { downloadCsvFile } from "../../lib/objectUtils";
+import { ConfirmDialog, ExportButton, SelectionActionBar } from "../../components/salesforce/ObjectPrimitives";
 
 function cx(...classes) {
   return classes.filter(Boolean).join(" ");
@@ -347,13 +349,16 @@ export default function TargetAudiencePage() {
   // History List View States
   const [historyList, setHistoryList] = useState([]);
   const [historySearch, setHistorySearch] = useState("");
-  const [historySortField, setHistorySortField] = useState("updatedAt");
+  const [historySortField, setHistorySortField] = useState("createdAt");
   const [historySortOrder, setHistorySortOrder] = useState("desc");
   const [historyPage, setHistoryPage] = useState(1);
   const [historyFilterTab, setHistoryFilterTab] = useState("all");
   const [historyViewMode, setHistoryViewMode] = useState(() => {
     try { return localStorage.getItem("ta_list_view_mode") || "list"; } catch { return "list"; }
   });
+  const [selectedSessionIds, setSelectedSessionIds] = useState([]);
+  const [confirmBulkDeleteOpen, setConfirmBulkDeleteOpen] = useState(false);
+  const selectAllSessionsRef = useRef(null);
 
   // Elapsed timer for progress indicator
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -1457,6 +1462,103 @@ export default function TargetAudiencePage() {
     historyPage * historyItemsPerPage
   );
 
+  const visibleSessionIds = paginatedHistory.map((s) => s.id).filter(Boolean);
+  const allSessionsSelected = visibleSessionIds.length > 0 && visibleSessionIds.every((id) => selectedSessionIds.includes(id));
+  const someSessionsSelected = visibleSessionIds.some((id) => selectedSessionIds.includes(id)) && !allSessionsSelected;
+
+  useEffect(() => {
+    if (selectAllSessionsRef.current) {
+      selectAllSessionsRef.current.indeterminate = someSessionsSelected;
+    }
+  }, [someSessionsSelected]);
+
+  useEffect(() => {
+    const existing = new Set(historyList.map((s) => s.id));
+    setSelectedSessionIds((prev) => prev.filter((id) => existing.has(id)));
+  }, [historyList]);
+
+  const toggleSessionSelected = (sessionId) => {
+    setSelectedSessionIds((prev) =>
+      prev.includes(sessionId) ? prev.filter((x) => x !== sessionId) : [...prev, sessionId]
+    );
+  };
+
+  const toggleSelectAllSessions = () => {
+    if (allSessionsSelected) {
+      setSelectedSessionIds((prev) => prev.filter((id) => !visibleSessionIds.includes(id)));
+    } else {
+      setSelectedSessionIds((prev) => Array.from(new Set([...prev, ...visibleSessionIds])));
+    }
+  };
+
+  const handleExportHistory = () => {
+    const source = selectedSessionIds.length
+      ? sortedHistory.filter((s) => selectedSessionIds.includes(s.id))
+      : sortedHistory;
+    if (!source.length) return;
+    downloadCsvFile({
+      filename: `target-audience-sessions-${new Date().toISOString().slice(0, 10)}.csv`,
+      headers: [
+        "TA No.",
+        "Session Name",
+        "Industry",
+        "Location",
+        "Created",
+        "Modified",
+        "Created By",
+        "Companies",
+        "Employees",
+        "Avg Confidence",
+        "Messages",
+        "Exports",
+        "Status",
+      ],
+      rows: source.map((sess) => {
+        const autoIdx = historyList.findIndex((s) => s.id === sess.id);
+        const autoNum = "TA-" + String(autoIdx + 1).padStart(5, "0");
+        const companies = sess.results?.companies || [];
+        const emps = sess.results?.employees || [];
+        const avgConf = companies.length
+          ? Math.round(companies.reduce((sum, c) => sum + getConfidenceScore(c, false, {}), 0) / companies.length)
+          : 0;
+        const meta = extractMeta(sess.prompt);
+        const st = getSessionStatus(sess);
+        return [
+          autoNum,
+          sess.sessionName || "",
+          meta.industry,
+          meta.location,
+          formatFullDate(sess.createdAt),
+          formatFullDate(sess.updatedAt || sess.createdAt),
+          sess.createdBy || "You",
+          companies.length,
+          emps.length,
+          avgConf > 0 ? `${avgConf}%` : "-",
+          sess.conversation?.length || 0,
+          sess.exportCount || 0,
+          st.label,
+        ];
+      }),
+    });
+  };
+
+  const confirmBulkDeleteSessions = () => {
+    if (!selectedSessionIds.length) return;
+    try {
+      const selectedSet = new Set(selectedSessionIds);
+      const stored = localStorage.getItem("target_audience_history");
+      const history = stored ? JSON.parse(stored) : [];
+      const updated = history.filter((s) => !selectedSet.has(s.id));
+      localStorage.setItem("target_audience_history", JSON.stringify(updated));
+      setHistoryList(updated);
+      setSelectedSessionIds([]);
+      setConfirmBulkDeleteOpen(false);
+    } catch (err) {
+      console.error("Failed to delete selected sessions:", err);
+      setConfirmBulkDeleteOpen(false);
+    }
+  };
+
   const requestHistorySort = (field) => {
     if (historySortField === field) {
       setHistorySortOrder(prev => prev === "asc" ? "desc" : "asc");
@@ -1466,10 +1568,6 @@ export default function TargetAudiencePage() {
     }
     setHistoryPage(1);
   };
-
-  const totalHistoryCompanies = historyList.reduce((acc, s) => acc + (s.results?.companies?.length || 0), 0);
-  const totalHistoryEmployees = historyList.reduce((acc, s) => acc + (s.results?.employees?.length || 0), 0);
-  const totalHistoryExports = historyList.reduce((acc, s) => acc + (s.exportCount || 0), 0);
 
   const formatRelativeDate = (iso) => {
     if (!iso) return "—";
@@ -1533,8 +1631,8 @@ export default function TargetAudiencePage() {
   const currentCreatedBy = activeSession?.createdBy || "You";
 
   return (
-    <main className="min-h-screen bg-slate-50 p-6">
-      <div className="mx-auto max-w-5xl space-y-6">
+    <main className="min-h-full bg-[#f3f3f3] p-2.5 sm:p-3">
+      <div className="w-full space-y-2.5">
 
         {/* ══════════════════════════════════════════════
             LIST VIEW — Sessions Dashboard (default)
@@ -1542,24 +1640,26 @@ export default function TargetAudiencePage() {
         {pageMode === "list" && (
           <>
             {/* Page Header */}
-            <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h1 className="text-xl font-semibold text-slate-900">Target Audience</h1>
-                <p className="text-sm text-slate-500 mt-0.5">Your AI-generated audience sessions. Click a session to resume or start a new generation.</p>
+            <section className="flex flex-col justify-between gap-2 rounded-lg border border-[#dddbda] bg-white px-3 py-2 shadow-2xs sm:flex-row sm:items-center">
+              <div className="flex items-center gap-2">
+                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#0176d3] text-white">
+                  <Users size={15} />
+                </div>
+                <h1 className="text-sm font-bold text-[#032d60]">Target Audience</h1>
               </div>
-              <div className="flex items-center gap-2 self-start sm:self-center">
+              <div className="flex items-center gap-1.5 self-start sm:self-center">
                 {/* View Mode Toggle */}
-                <div className="inline-flex items-center rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+                <div className="inline-flex items-center overflow-hidden rounded-md border border-[#dddbda] bg-white">
                   <button
                     type="button"
                     title="List View"
                     onClick={() => { setHistoryViewMode("list"); try { localStorage.setItem("ta_list_view_mode", "list"); } catch {} }}
                     className={cx(
-                      "px-3 py-2 text-xs font-semibold transition flex items-center gap-1.5",
-                      historyViewMode === "list" ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-50"
+                      "flex h-7 items-center gap-1.5 px-2.5 text-xs font-semibold transition",
+                      historyViewMode === "list" ? "bg-[#0176d3] text-white" : "text-[#706e6b] hover:bg-[#f3f3f3]"
                     )}
                   >
-                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+                    <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
                     List
                   </button>
                   <button
@@ -1567,52 +1667,42 @@ export default function TargetAudiencePage() {
                     title="Card View"
                     onClick={() => { setHistoryViewMode("card"); try { localStorage.setItem("ta_list_view_mode", "card"); } catch {} }}
                     className={cx(
-                      "px-3 py-2 text-xs font-semibold transition flex items-center gap-1.5 border-l border-slate-200",
-                      historyViewMode === "card" ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-50"
+                      "flex h-7 items-center gap-1.5 border-l border-[#dddbda] px-2.5 text-xs font-semibold transition",
+                      historyViewMode === "card" ? "bg-[#0176d3] text-white" : "text-[#706e6b] hover:bg-[#f3f3f3]"
                     )}
                   >
-                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
+                    <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
                     Cards
                   </button>
                 </div>
+                <ExportButton
+                  onClick={handleExportHistory}
+                  disabled={sortedHistory.length === 0}
+                  label={selectedSessionIds.length ? `Export (${selectedSessionIds.length})` : "Export"}
+                />
                 <button
                   type="button"
                   onClick={openNewGeneration}
-                  className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 shadow-sm"
+                  className="inline-flex h-8 items-center rounded-full bg-[#0176d3] px-3.5 text-xs font-semibold text-white transition hover:bg-[#014486]"
                 >
-                  <Users size={16} /> New Generation
+                  New
                 </button>
               </div>
             </section>
 
-            {/* Analytics Row */}
-            <section className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              {[
-                { label: "Total Sessions", value: historyList.length, color: "text-slate-900" },
-                { label: "Companies Generated", value: totalHistoryCompanies, color: "text-blue-700" },
-                { label: "Employees Generated", value: totalHistoryEmployees, color: "text-indigo-700" },
-                { label: "CSV Exports", value: totalHistoryExports, color: "text-emerald-700" },
-              ].map(stat => (
-                <div key={stat.label} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm text-center">
-                  <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">{stat.label}</p>
-                  <p className={`mt-1.5 text-2xl font-bold ${stat.color}`}>{stat.value}</p>
-                </div>
-              ))}
-            </section>
-
             {/* Filter tabs + Search */}
-            <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm flex flex-col md:flex-row gap-3 items-center justify-between">
-              <div className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 p-1 w-full md:w-auto">
+            <section className="flex flex-col items-center justify-between gap-2.5 rounded-lg border border-[#dddbda] bg-white px-3.5 py-2.5 shadow-2xs md:flex-row">
+              <div className="inline-flex w-full items-center gap-1 rounded-md border border-[#dddbda] bg-[#f3f3f3] p-0.5 md:w-auto">
                 {["all", "favorites"].map(tab => (
                   <button
                     key={tab}
                     type="button"
                     onClick={() => { setHistoryFilterTab(tab); setHistoryPage(1); }}
                     className={cx(
-                      "rounded-full px-4 py-1.5 text-xs font-semibold transition flex-1 md:flex-initial text-center capitalize",
+                      "flex-1 rounded px-3 py-1 text-center text-xs font-semibold capitalize transition md:flex-initial",
                       historyFilterTab === tab
-                        ? tab === "favorites" ? "bg-amber-500 text-white" : "bg-slate-900 text-white"
-                        : "text-slate-600 hover:bg-slate-100"
+                        ? tab === "favorites" ? "bg-white text-amber-600 shadow-2xs" : "bg-white text-[#0176d3] shadow-2xs"
+                        : "text-[#706e6b] hover:text-[#181818]"
                     )}
                   >
                     {tab === "favorites" ? "★ Favorites" : "All Sessions"}
@@ -1620,45 +1710,55 @@ export default function TargetAudiencePage() {
                 ))}
               </div>
               <div className="relative w-full md:max-w-sm">
-                <span className="absolute left-3 top-2.5 text-slate-400 text-xs">🔍</span>
+                <span className="absolute left-2.5 top-2 text-xs text-[#706e6b]">🔍</span>
                 <input
                   type="text"
                   value={historySearch}
                   onChange={e => { setHistorySearch(e.target.value); setHistoryPage(1); }}
                   placeholder="Search sessions..."
-                  className="w-full rounded-xl border border-slate-300 bg-white pl-8 pr-4 py-2 text-xs text-slate-900 outline-none transition focus:border-slate-500"
+                  className="h-8 w-full rounded-md border border-[#dddbda] bg-white pl-8 pr-3 text-xs text-[#181818] outline-none transition focus:border-[#0176d3]"
                 />
               </div>
             </section>
 
             {/* Sessions: LIST or CARD view */}
             {historyViewMode === "list" ? (
-              <section className="rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+              <section className="overflow-hidden rounded-lg border border-[#dddbda] bg-white shadow-2xs">
                 <div className="overflow-x-auto">
-                  <table className="w-full border-collapse text-left" style={{minWidth: "1100px"}}>
-                    <thead className="border-b border-slate-200 bg-slate-50/80">
+                  <table className="salesforce-table w-full border-collapse text-left" style={{minWidth: "1100px"}}>
+                    <thead>
                       <tr>
-                        <SortTh field="autoNum" className="pl-5">#</SortTh>
+                        <th className="w-10 text-center">
+                          <input
+                            ref={selectAllSessionsRef}
+                            type="checkbox"
+                            checked={allSessionsSelected}
+                            onChange={toggleSelectAllSessions}
+                            aria-label="Select all sessions"
+                            className="h-3.5 w-3.5 cursor-pointer accent-[#0176d3]"
+                          />
+                        </th>
+                        <SortTh field="autoNum" className="pl-2">#</SortTh>
                         <SortTh field="sessionName">Session Name</SortTh>
-                        <th className="px-3 py-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 whitespace-nowrap">Industry</th>
-                        <th className="px-3 py-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 whitespace-nowrap">Location</th>
+                        <th className="whitespace-nowrap">Industry</th>
+                        <th className="whitespace-nowrap">Location</th>
                         <SortTh field="createdAt">Created</SortTh>
                         <SortTh field="updatedAt">Modified</SortTh>
-                        <th className="px-3 py-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 whitespace-nowrap">Created By</th>
+                        <th className="whitespace-nowrap">Created By</th>
                         <SortTh field="companies">Companies</SortTh>
                         <SortTh field="employees">Employees</SortTh>
                         <SortTh field="avgConf">Avg Conf.</SortTh>
                         <SortTh field="convoCount">Messages</SortTh>
                         <SortTh field="exportCount">Exports</SortTh>
-                        <th className="px-3 py-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 whitespace-nowrap">Status</th>
-                        <th className="px-3 py-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 whitespace-nowrap">Fav</th>
-                        <th className="px-3 py-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 text-right whitespace-nowrap pr-5">Actions</th>
+                        <th className="whitespace-nowrap">Status</th>
+                        <th className="whitespace-nowrap">Fav</th>
+                        <th className="pr-4 text-right whitespace-nowrap">Actions</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100 text-xs">
+                    <tbody className="text-xs">
                       {paginatedHistory.length === 0 ? (
                         <tr>
-                          <td colSpan={15} className="px-5 py-14 text-center text-slate-400 font-medium">
+                          <td colSpan={16} className="px-5 py-14 text-center text-slate-400 font-medium">
                             {historyList.length === 0
                               ? 'No sessions yet. Click "New Generation" to get started.'
                               : "No sessions match your search."}
@@ -1675,16 +1775,38 @@ export default function TargetAudiencePage() {
                         const convoCount = sess.conversation?.length || 0;
                         const status = getSessionStatus(sess);
                         const meta = extractMeta(sess.prompt);
+                        const isSelected = selectedSessionIds.includes(sess.id);
                         return (
-                          <tr key={sess.id} onClick={() => openSession(sess)}
-                            className="group cursor-pointer hover:bg-slate-50/80 transition-colors">
+                          <tr key={sess.id}
+                            className={`group transition-colors ${isSelected ? "bg-[#eef4ff]/60" : "hover:bg-slate-50/80"}`}>
+                            <td className="w-10 text-center">
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                onChange={() => toggleSessionSelected(sess.id)}
+                                aria-label={`Select session ${sess.sessionName || autoNum}`}
+                                className="h-3.5 w-3.5 cursor-pointer accent-[#0176d3]"
+                              />
+                            </td>
                             {/* Auto Number */}
-                            <td className="pl-5 pr-3 py-3 whitespace-nowrap">
-                              <span className="font-mono text-[11px] font-bold text-blue-600 group-hover:underline">{autoNum}</span>
+                            <td className="pl-2 pr-3 py-3 whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => openSession(sess)}
+                                className="cursor-pointer rounded bg-[#eef4ff] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#0176d3] hover:underline"
+                              >
+                                {autoNum}
+                              </button>
                             </td>
                             {/* Session Name */}
                             <td className="px-3 py-3 max-w-[180px]">
-                              <p className="font-semibold text-slate-900 group-hover:text-blue-700 transition-colors truncate">{sess.sessionName}</p>
+                              <button
+                                type="button"
+                                onClick={() => openSession(sess)}
+                                className="w-full cursor-pointer truncate text-left font-semibold text-[#0176d3] hover:underline"
+                              >
+                                {sess.sessionName}
+                              </button>
                               <p className="text-[10px] text-slate-400 mt-0.5 truncate">{sess.prompt}</p>
                             </td>
                             {/* Industry */}
@@ -1767,13 +1889,13 @@ export default function TargetAudiencePage() {
               /* ── CARD VIEW ─────────────────────────────── */
               <section>
                 {paginatedHistory.length === 0 ? (
-                  <div className="rounded-2xl border border-slate-200 bg-white py-14 text-center text-slate-400 font-medium shadow-sm">
+                  <div className="rounded-lg border border-[#dddbda] bg-white py-10 text-center text-xs font-medium text-[#706e6b] shadow-2xs">
                     {historyList.length === 0
                       ? 'No sessions yet. Click "New Generation" to get started.'
                       : "No sessions match your search."}
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                     {paginatedHistory.map((sess, idx) => {
                       const companies = sess.results?.companies || [];
                       const employees = sess.results?.employees || [];
@@ -1785,19 +1907,19 @@ export default function TargetAudiencePage() {
                         <div
                           key={sess.id}
                           onClick={() => openSession(sess)}
-                          className="group relative flex flex-col rounded-2xl border border-slate-200 bg-white shadow-sm hover:shadow-md hover:border-blue-200 transition-all cursor-pointer overflow-hidden"
+                          className="group relative flex cursor-pointer flex-col overflow-hidden rounded-lg border border-[#dddbda] bg-white shadow-2xs transition-all hover:border-[#0176d3]"
                         >
                           {/* Card top stripe */}
-                          <div className="h-1.5 w-full bg-gradient-to-r from-blue-500 to-indigo-500" />
+                          <div className="h-1 w-full bg-[#0176d3]" />
 
-                          <div className="p-5 flex flex-col gap-3 flex-1">
+                          <div className="flex flex-1 flex-col gap-2.5 p-3.5">
                             {/* Auto number + Favorite */}
                             <div className="flex items-center justify-between">
-                              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-500 tracking-wider">{autoNum}</span>
+                              <span className="rounded bg-[#eef4ff] px-2 py-0.5 font-mono text-[10px] font-bold tracking-wider text-[#0176d3]">{autoNum}</span>
                               <button
                                 type="button"
                                 onClick={e => toggleFavoriteSession(sess.id, e)}
-                                className={cx("text-xl leading-none transition", sess.favorite ? "text-amber-400" : "text-slate-200 hover:text-amber-300")}
+                                className={cx("text-base leading-none transition", sess.favorite ? "text-amber-400" : "text-slate-300 hover:text-amber-400")}
                                 title={sess.favorite ? "Remove from favorites" : "Add to favorites"}
                               >
                                 ★
@@ -1806,54 +1928,54 @@ export default function TargetAudiencePage() {
 
                             {/* Session name */}
                             <div>
-                              <p className="text-sm font-bold text-slate-900 group-hover:text-blue-700 transition-colors line-clamp-2 leading-snug">{sess.sessionName}</p>
-                              <p className="mt-0.5 text-[11px] text-slate-400 line-clamp-1">{sess.prompt}</p>
+                              <p className="line-clamp-2 text-xs font-bold leading-snug text-[#181818] transition-colors group-hover:text-[#0176d3]">{sess.sessionName}</p>
+                              <p className="mt-0.5 line-clamp-1 text-[11px] text-[#706e6b]">{sess.prompt}</p>
                             </div>
 
                             {/* Stats grid */}
-                            <div className="grid grid-cols-2 gap-2 text-[11px]">
-                              <div className="rounded-xl bg-blue-50 px-3 py-2">
-                                <p className="text-[9px] font-bold uppercase tracking-wider text-blue-500 mb-0.5">Companies</p>
-                                <p className="text-base font-bold text-blue-700">{companies.length}</p>
+                            <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                              <div className="rounded border border-[#dddbda] bg-[#fafaf9] px-2.5 py-1.5">
+                                <p className="text-[9px] font-bold uppercase tracking-wider text-[#706e6b]">Companies</p>
+                                <p className="text-sm font-bold text-[#0176d3]">{companies.length}</p>
                               </div>
-                              <div className="rounded-xl bg-indigo-50 px-3 py-2">
-                                <p className="text-[9px] font-bold uppercase tracking-wider text-indigo-500 mb-0.5">Employees</p>
-                                <p className="text-base font-bold text-indigo-700">{employees.length}</p>
+                              <div className="rounded border border-[#dddbda] bg-[#fafaf9] px-2.5 py-1.5">
+                                <p className="text-[9px] font-bold uppercase tracking-wider text-[#706e6b]">Employees</p>
+                                <p className="text-sm font-bold text-[#032d60]">{employees.length}</p>
                               </div>
-                              <div className="rounded-xl bg-emerald-50 px-3 py-2">
-                                <p className="text-[9px] font-bold uppercase tracking-wider text-emerald-600 mb-0.5">Avg Confidence</p>
-                                <p className="text-base font-bold text-emerald-700">{avgConf}%</p>
+                              <div className="rounded border border-[#dddbda] bg-[#fafaf9] px-2.5 py-1.5">
+                                <p className="text-[9px] font-bold uppercase tracking-wider text-[#706e6b]">Avg Conf</p>
+                                <p className="text-sm font-bold text-[#2e844a]">{avgConf}%</p>
                               </div>
-                              <div className="rounded-xl bg-slate-50 px-3 py-2">
-                                <p className="text-[9px] font-bold uppercase tracking-wider text-slate-500 mb-0.5">CSV Exports</p>
-                                <p className="text-base font-bold text-slate-700">{sess.exportCount || 0}</p>
+                              <div className="rounded border border-[#dddbda] bg-[#fafaf9] px-2.5 py-1.5">
+                                <p className="text-[9px] font-bold uppercase tracking-wider text-[#706e6b]">Exports</p>
+                                <p className="text-sm font-bold text-[#181818]">{sess.exportCount || 0}</p>
                               </div>
                             </div>
 
                             {/* Metadata */}
-                            <div className="text-[10px] text-slate-400 space-y-0.5">
-                              <p>📅 Created: {formatRelativeDate(sess.createdAt)}</p>
-                              <p>✏️ Modified: {formatRelativeDate(sess.updatedAt || sess.createdAt)}</p>
-                              {sess.exported === "Yes" && <p className="text-emerald-600 font-semibold">✓ Exported</p>}
+                            <div className="space-y-0.5 text-[10px] text-[#706e6b]">
+                              <p>Created: {formatRelativeDate(sess.createdAt)}</p>
+                              <p>Modified: {formatRelativeDate(sess.updatedAt || sess.createdAt)}</p>
+                              {sess.exported === "Yes" && <p className="font-semibold text-[#2e844a]">✓ Exported</p>}
                             </div>
                           </div>
 
                           {/* Card footer actions */}
                           <div
-                            className="flex items-center gap-2 border-t border-slate-100 px-5 py-3 bg-slate-50/50"
+                            className="flex items-center gap-2 border-t border-[#dddbda] bg-[#fafaf9] px-3.5 py-2"
                             onClick={e => e.stopPropagation()}
                           >
                             <button
                               type="button"
                               onClick={() => openSession(sess)}
-                              className="flex-1 rounded-lg border border-blue-200 bg-blue-50 py-1.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-100 transition text-center"
+                              className="flex-1 rounded border border-[#0176d3]/30 bg-[#eef4ff] py-1 text-center text-[11px] font-semibold text-[#0176d3] transition hover:bg-[#0176d3] hover:text-white"
                             >
                               Resume
                             </button>
                             <button
                               type="button"
                               onClick={e => deleteHistorySession(sess.id, e)}
-                              className="flex-1 rounded-lg border border-slate-200 bg-white py-1.5 text-[11px] font-semibold text-slate-500 hover:text-red-600 hover:bg-red-50 transition text-center"
+                              className="flex-1 rounded border border-[#dddbda] bg-white py-1 text-center text-[11px] font-semibold text-[#706e6b] transition hover:bg-red-50 hover:text-[#c23934]"
                             >
                               Delete
                             </button>
@@ -1866,8 +1988,8 @@ export default function TargetAudiencePage() {
 
                 {/* Card view pagination */}
                 {historyTotalPages > 1 && (
-                  <div className="flex items-center justify-between mt-4">
-                    <span className="text-xs text-slate-500 font-medium">
+                  <div className="mt-3 flex items-center justify-between rounded-lg border border-[#dddbda] bg-white px-4 py-2.5 shadow-2xs">
+                    <span className="text-xs font-medium text-[#706e6b]">
                       Page <b>{historyPage}</b> of <b>{historyTotalPages}</b>
                     </span>
                     <div className="flex gap-2">
@@ -1875,7 +1997,7 @@ export default function TargetAudiencePage() {
                         type="button"
                         disabled={historyPage === 1}
                         onClick={() => setHistoryPage(p => p - 1)}
-                        className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition"
+                        className="rounded-md border border-[#dddbda] bg-white px-3 py-1 text-xs font-semibold text-[#181818] transition hover:bg-[#f3f3f3] disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         ← Prev
                       </button>
@@ -1883,7 +2005,7 @@ export default function TargetAudiencePage() {
                         type="button"
                         disabled={historyPage === historyTotalPages}
                         onClick={() => setHistoryPage(p => p + 1)}
-                        className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition"
+                        className="rounded-md border border-[#dddbda] bg-white px-3 py-1 text-xs font-semibold text-[#181818] transition hover:bg-[#f3f3f3] disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         Next →
                       </button>
@@ -1901,17 +2023,17 @@ export default function TargetAudiencePage() {
         {pageMode === "session" && (
           <>
             {/* Header / Actions Panel */}
-            <header className="bg-white dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 px-6 py-3.5 shrink-0 space-y-2.5">
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-50 dark:bg-blue-955 text-blue-600 dark:text-blue-400 border border-blue-100 dark:border-blue-900">
-                    <Users size={18} />
+            <header className="shrink-0 space-y-2 rounded-lg border border-[#dddbda] bg-white px-4 py-3 shadow-2xs">
+              <div className="flex flex-col justify-between gap-2.5 sm:flex-row sm:items-center">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-8 w-8 items-center justify-center rounded-md bg-[#0176d3] text-white">
+                    <Users size={16} />
                   </div>
                   <div>
-                    <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                      Target Audience &gt; <span className="text-slate-600 dark:text-slate-350">{autoNum}</span>
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">
+                      Target Audience &gt; <span className="font-mono text-[#0176d3]">{autoNum}</span>
                     </div>
-                    <h1 className="text-base font-bold text-slate-900 dark:text-white leading-snug">
+                    <h1 className="text-sm font-bold leading-snug text-[#032d60]">
                       {prompt ? prompt.slice(0, 50) + (prompt.length > 50 ? "…" : "") : "New Generation"}
                     </h1>
                   </div>
@@ -2965,6 +3087,19 @@ export default function TargetAudiencePage() {
       ) : null}
       </>
       )}
+    <SelectionActionBar
+      count={pageMode === "list" ? selectedSessionIds.length : 0}
+      onDeleteSelected={() => setConfirmBulkDeleteOpen(true)}
+    />
+
+    <ConfirmDialog
+      open={confirmBulkDeleteOpen}
+      title="Delete Selected Sessions"
+      message={`Delete ${selectedSessionIds.length} selected session${selectedSessionIds.length === 1 ? "" : "s"}? This action cannot be undone.`}
+      confirmLabel="Delete Selected"
+      onConfirm={confirmBulkDeleteSessions}
+      onCancel={() => setConfirmBulkDeleteOpen(false)}
+    />
     </div>
     </main>
   );

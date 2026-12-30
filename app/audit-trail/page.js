@@ -1,10 +1,20 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
-import { Download, X } from "lucide-react";
+import Link from "next/link";
+import { ScrollText, Search, Users, X } from "lucide-react";
 import { getCurrentSessionId, getCurrentUserId } from "../../lib/getCurrentUserId";
+import { getClientSession } from "../../lib/sessionClient";
 import Avatar from "../../components/Avatar";
+import SortableHeader from "../../components/SortableHeader";
+import UserAuditRecordView from "../../components/audit/UserAuditRecordView";
+import {
+  ExportButton,
+  KanbanBoard,
+  TableSkeleton,
+  ViewModeToggle,
+} from "../../components/salesforce/ObjectPrimitives";
+import { downloadCsvFile, formatDateTimeIST } from "../../lib/objectUtils";
 
 function ymdLocal(d = new Date()) {
   const y = d.getFullYear();
@@ -19,108 +29,77 @@ function formatMs(ms) {
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
   const r = s % 60;
-  return r ? `${m}m ${r}s` : `${m}m`;
+  if (m < 60) return r ? `${m}m ${r}s` : `${m}m`;
+  const h = Math.floor(m / 60);
+  const remM = m % 60;
+  return remM ? `${h}h ${remM}m` : `${h}h`;
 }
-
-function formatTimelineWhen(iso) {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
-  const now = new Date();
-  const sameDay =
-    d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
-  const yesterday = new Date(now);
-  yesterday.setDate(yesterday.getDate() - 1);
-  const isYesterday =
-    d.getFullYear() === yesterday.getFullYear() &&
-    d.getMonth() === yesterday.getMonth() &&
-    d.getDate() === yesterday.getDate();
-  const timeStr = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-  if (sameDay) return `Today at ${timeStr}`;
-  if (isYesterday) return `Yesterday at ${timeStr}`;
-  return d.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
-}
-
-function formatExactWhen(iso) {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleString(undefined, {
-    weekday: "long",
-    month: "long",
-    day: "numeric",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
-}
-
-function describeLog(row) {
-  const page = row.page_name || "—";
-  if (row.event_type === "login") return "Logged In";
-  if (row.event_type === "logout") return "Logged Out";
-  if (row.event_type === "action" && row.action_name) return row.action_name;
-  if (row.event_type === "page_visit") {
-    return `Time on ${page}`;
-  }
-  return row.event_type || "Event";
-}
-
-function toReadableLabel(key) {
-  const normalized = String(key || "")
-    .replace(/_/g, " ")
-    .replace(/([a-z])([A-Z])/g, "$1 $2")
-    .trim();
-  return normalized
-    .split(/\s+/)
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(" ");
-}
-
-function parseDetails(details) {
-  const raw = String(details || "").trim();
-  if (!raw) return [];
-  if (!raw.startsWith("{")) return [raw];
-  try {
-    const obj = JSON.parse(raw);
-    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return [raw];
-    return Object.entries(obj).map(([k, v]) => `${toReadableLabel(k)}: ${String(v ?? "—")}`);
-  } catch {
-    return [raw];
-  }
-}
-
-const EVENT_TYPES = [
-  { value: "", label: "All" },
-  { value: "page_visit", label: "Page visits" },
-  { value: "action", label: "Actions" },
-  { value: "auth", label: "Login/Logout" },
-];
-
-const PAGE_PRESETS = [
-  "",
-  "Dashboard",
-  "Campaigns",
-  "Campaign — Marketing Plan",
-  "Campaign — Selected Marketing Plans",
-  "Campaign — Task Assignment",
-  "Campaign — Target Audience",
-  "Milestones",
-  "My Tasks",
-  "Users",
-  "Audit Trail",
-  "Create & Post",
-  "Auth",
-  "App",
-];
 
 export default function AuditTrailPage() {
+  const [sessionUser, setSessionUser] = useState(null);
+  const [summaryDate, setSummaryDate] = useState(() => ymdLocal());
+  const [statsLoading, setStatsLoading] = useState(true);
+  const [statsError, setStatsError] = useState("");
+  const [statsPayload, setStatsPayload] = useState(null);
+
+  const [allUsers, setAllUsers] = useState([]);
+  const [usersLoading, setUsersLoading] = useState(true);
+
+  const [search, setSearch] = useState("");
+  const [roleFilter, setRoleFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [sortBy, setSortBy] = useState("created_at");
+  const [sortOrder, setSortOrder] = useState("desc");
+  const [viewMode, setViewMode] = useState("list");
+
+  const [selectedIds, setSelectedIds] = useState([]);
+  const selectAllRef = useRef(null);
+  const [exporting, setExporting] = useState(false);
+
+  const [openUserTabs, setOpenUserTabs] = useState([]);
+  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState("overview");
+  const deepLinkHandledRef = useRef(false);
+
+  useEffect(() => {
+    let m = true;
+    (async () => {
+      try {
+        const user = await getClientSession();
+        if (m) setSessionUser(user || null);
+      } catch {
+        if (m) setSessionUser(null);
+      }
+    })();
+    return () => {
+      m = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!sessionUser?.id) return;
+    let m = true;
+    (async () => {
+      try {
+        const res = await fetch("/api/users?pageSize=100&page=1");
+        const data = await res.json();
+        if (!m) return;
+        if (res.ok && !data?.error && Array.isArray(data.users)) {
+          setAllUsers(data.users);
+        } else {
+          setAllUsers([sessionUser]);
+        }
+      } catch {
+        if (m) setAllUsers([sessionUser]);
+      } finally {
+        if (m) setUsersLoading(false);
+      }
+    })();
+    return () => {
+      m = false;
+    };
+  }, [sessionUser]);
+
+  // Preserve page visit telemetry on unmount
   useEffect(() => {
     const startTime = Date.now();
     return () => {
@@ -145,80 +124,16 @@ export default function AuditTrailPage() {
     };
   }, []);
 
-  const [sessionUser, setSessionUser] = useState(null);
-  const [summaryDate, setSummaryDate] = useState(() => ymdLocal());
-  const [statsPayload, setStatsPayload] = useState(null);
-  const [statsLoading, setStatsLoading] = useState(true);
-  const [statsError, setStatsError] = useState("");
-
-  const [filterUserId, setFilterUserId] = useState("");
-  const [filterPage, setFilterPage] = useState("");
-  const [filterEvent, setFilterEvent] = useState("");
-  const [dateMode, setDateMode] = useState("today"); // today | 7 | 30 | custom
-  const [customDate, setCustomDate] = useState(() => ymdLocal());
-
-  const [timeline, setTimeline] = useState([]);
-  const [timelineLoading, setTimelineLoading] = useState(true);
-  const [timelineError, setTimelineError] = useState("");
-  const [offset, setOffset] = useState(0);
-  const [hasMore, setHasMore] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [totalLogs, setTotalLogs] = useState(0);
-  const timelineRef = useRef(null);
-
-  const [allUsers, setAllUsers] = useState([]);
-  const [selectedLog, setSelectedLog] = useState(null);
-  const [popupPos, setPopupPos] = useState({ top: 0, left: 0 });
-  const popupRef = useRef(null);
-
-  const limit = 20;
-
-  useEffect(() => {
-    let m = true;
-    (async () => {
-      try {
-        const res = await fetch("/api/auth/session");
-        const data = await res.json();
-        if (m) setSessionUser(data?.user || null);
-      } catch {
-        if (m) setSessionUser(null);
-      }
-    })();
-    return () => {
-      m = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!sessionUser?.is_admin) return;
-    let m = true;
-    (async () => {
-      try {
-        const res = await fetch("/api/users?pageSize=50&page=1");
-        const data = await res.json();
-        if (!m) return;
-        if (res.ok && !data?.error) setAllUsers(Array.isArray(data.users) ? data.users : []);
-      } catch {
-        if (m) setAllUsers([]);
-      }
-    })();
-    return () => {
-      m = false;
-    };
-  }, [sessionUser?.is_admin]);
-
   const loadSummary = useCallback(async () => {
     setStatsLoading(true);
     setStatsError("");
     try {
-      const params = new URLSearchParams({ summary: "1", date: summaryDate });
-      const res = await fetch(`/api/audit?${params}`);
+      const res = await fetch(`/api/audit?summary=1&date=${encodeURIComponent(summaryDate)}`);
       const data = await res.json();
-      if (!res.ok || data?.error) throw new Error(data?.error || "Failed to load summary.");
+      if (!res.ok || data?.error) throw new Error(data?.error || "Failed to load audit summary.");
       setStatsPayload(data);
     } catch (e) {
-      setStatsError(e?.message || "Failed to load summary.");
-      setStatsPayload(null);
+      setStatsError(e?.message || "Failed to load audit summary.");
     } finally {
       setStatsLoading(false);
     }
@@ -228,584 +143,540 @@ export default function AuditTrailPage() {
     loadSummary();
   }, [loadSummary]);
 
-  const fetchTimeline = useCallback(
-    async (nextOffset, append) => {
-      const params = new URLSearchParams({ limit: String(limit), offset: String(nextOffset) });
-      if (filterUserId) params.set("userId", filterUserId);
-      if (filterPage) params.set("page", filterPage);
-      if (filterEvent) params.set("eventType", filterEvent);
-      if (dateMode === "today") params.set("days", "1");
-      else if (dateMode === "7") params.set("days", "7");
-      else if (dateMode === "30") params.set("days", "30");
-      else if (dateMode === "custom") params.set("date", customDate);
+  const syncUserIdUrl = useCallback((tabId) => {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    if (!tabId || tabId === "overview") url.searchParams.delete("userId");
+    else url.searchParams.set("userId", tabId);
+    window.history.replaceState({}, "", url.toString());
+  }, []);
 
-      const res = await fetch(`/api/audit?${params}`);
-      const data = await res.json();
-      if (!res.ok || data?.error) throw new Error(data?.error || "Failed to load activity.");
-      const rows = Array.isArray(data.records) ? data.records : [];
-      if (append) setTimeline((prev) => [...prev, ...rows]);
-      else setTimeline(rows);
-      setHasMore(!!data.hasMore);
-      setOffset(nextOffset + rows.length);
-      setTotalLogs(Number(data?.total || 0));
+  const openUserWorkspaceTab = useCallback(
+    (user) => {
+      if (!user?.id) return;
+      setOpenUserTabs((prev) => {
+        if (prev.some((t) => t.id === user.id)) return prev;
+        return [...prev, { id: user.id, user, subTab: "overview" }];
+      });
+      setActiveWorkspaceTab(user.id);
+      syncUserIdUrl(user.id);
     },
-    [customDate, dateMode, filterUserId, filterPage, filterEvent]
+    [syncUserIdUrl]
   );
 
-  const reloadTimeline = useCallback(async () => {
-    setTimelineLoading(true);
-    setTimelineError("");
-    setOffset(0);
-    try {
-      await fetchTimeline(0, false);
-    } catch (e) {
-      setTimelineError(e?.message || "Failed to load activity.");
-      setTimeline([]);
-      setHasMore(false);
-    } finally {
-      setTimelineLoading(false);
-    }
-  }, [fetchTimeline]);
-
-  useEffect(() => {
-    reloadTimeline();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dateMode, customDate, filterUserId, filterPage, filterEvent]);
-
-  useEffect(() => {
-    const el = timelineRef.current;
-    if (!el) return undefined;
-    const onScroll = () => {
-      if (!hasMore || loadingMore || timelineLoading) return;
-      if (el.scrollHeight - el.scrollTop - el.clientHeight < 160) {
-        setLoadingMore(true);
-        fetchTimeline(offset, true)
-          .catch((e) => setTimelineError(e?.message || "Failed to load more activity."))
-          .finally(() => setLoadingMore(false));
+  const closeUserWorkspaceTab = useCallback(
+    (userId) => {
+      const idx = openUserTabs.findIndex((t) => t.id === userId);
+      const next = openUserTabs.filter((t) => t.id !== userId);
+      setOpenUserTabs(next);
+      if (activeWorkspaceTab === userId) {
+        const fallback = next[idx - 1]?.id || next[0]?.id || "overview";
+        setActiveWorkspaceTab(fallback);
+        syncUserIdUrl(fallback);
       }
-    };
-    el.addEventListener("scroll", onScroll);
-    return () => el.removeEventListener("scroll", onScroll);
-  }, [fetchTimeline, hasMore, loadingMore, offset, timelineLoading]);
+    },
+    [openUserTabs, activeWorkspaceTab, syncUserIdUrl]
+  );
 
+  const returnToList = useCallback(() => {
+    setActiveWorkspaceTab("overview");
+    syncUserIdUrl("overview");
+  }, [syncUserIdUrl]);
+
+  const updateUserSubTab = useCallback((userId, subTab) => {
+    setOpenUserTabs((prev) =>
+      prev.map((t) => (t.id === userId ? { ...t, subTab } : t))
+    );
+  }, []);
+
+  // Support deep link /audit-trail?userId=... from Dashboard or shared links
   useEffect(() => {
-    const onDown = (event) => {
-      if (!selectedLog) return;
-      if (popupRef.current && popupRef.current.contains(event.target)) return;
-      setSelectedLog(null);
-    };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [selectedLog]);
+    if (deepLinkHandledRef.current || !allUsers.length || typeof window === "undefined") return;
+    const requestedId = new URLSearchParams(window.location.search).get("userId");
+    deepLinkHandledRef.current = true;
+    if (!requestedId) return;
+    const target = allUsers.find((u) => u.id === requestedId);
+    if (target) openUserWorkspaceTab(target);
+  }, [allUsers, openUserWorkspaceTab]);
 
-  const exportCsv = useCallback(async () => {
-    const buildParams = (lim, off) => {
-      const p = new URLSearchParams({ limit: String(lim), offset: String(off) });
-      if (filterUserId) p.set("userId", filterUserId);
-      if (filterPage) p.set("page", filterPage);
-      if (filterEvent) p.set("eventType", filterEvent);
-      if (dateMode === "today") p.set("days", "1");
-      else if (dateMode === "7") p.set("days", "7");
-      else if (dateMode === "30") p.set("days", "30");
-      else if (dateMode === "custom") p.set("date", customDate);
-      return p;
-    };
-
-    const rows = [];
-    let off = 0;
-    const lim = 200;
-    for (let i = 0; i < 100; i += 1) {
-      const res = await fetch(`/api/audit?${buildParams(lim, off)}`);
-      const data = await res.json();
-      if (!res.ok || data?.error) throw new Error(data?.error || "Export failed.");
-      const batch = Array.isArray(data.records) ? data.records : [];
-      rows.push(...batch);
-      off += batch.length;
-      if (!data.hasMore || batch.length === 0) break;
+  const summaryByUserId = useMemo(() => {
+    const map = new Map();
+    for (const row of statsPayload?.userSummaries || []) {
+      if (row?.user?.id) map.set(row.user.id, row);
     }
+    return map;
+  }, [statsPayload]);
 
-    const esc = (v) => {
-      const s = String(v ?? "");
-      const needs = /[",\n]/.test(s);
-      const inner = s.replace(/"/g, "\"\"");
-      return needs ? `"${inner}"` : inner;
-    };
-
-    const header = [
-      "id",
-      "user_id",
-      "user_name",
-      "event_type",
-      "page_name",
-      "action_name",
-      "details",
-      "time_spent_ms",
-      "session_id",
-      "created_at",
-    ];
-    const lines = [header.join(",")];
-    for (const r of rows) {
-      lines.push(
-        [
-          r.id,
-          r.user_id,
-          r.user?.name || "",
-          r.event_type,
-          r.page_name,
-          r.action_name || "",
-          r.details || "",
-          r.time_spent_ms ?? "",
-          r.session_id || "",
-          r.created_at,
-        ]
-          .map(esc)
-          .join(",")
+  const onSort = (key) => {
+    if (sortBy === key) {
+      setSortOrder((prev) => (prev === "asc" ? "desc" : "asc"));
+    } else {
+      setSortBy(key);
+      setSortOrder(
+        key === "created_at" || key === "actionsToday" || key === "timeSpentMsToday" ? "desc" : "asc"
       );
     }
+  };
 
-    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `audit-trail-${Date.now()}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  }, [customDate, dateMode, filterEvent, filterPage, filterUserId]);
+  const sortedUsers = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = allUsers
+      .map((u, idx) => {
+        const summary = summaryByUserId.get(u.id);
+        return {
+          ...u,
+          autoNumberDisplay: u.auto_number || `USR-${String(idx + 1).padStart(3, "0")}`,
+          roleLabel: u.is_admin ? "Admin" : u.role || "User",
+          statusLabel: u.status || "Active",
+          actionsToday: summary?.actionsToday ?? 0,
+          timeSpentMsToday: summary?.timeSpentMsToday ?? 0,
+          mostUsedPage: summary?.mostUsedPage || "—",
+          lastSeen: summary?.lastSeen || null,
+        };
+      })
+      .filter((u) => {
+        if (roleFilter !== "all" && u.roleLabel.toLowerCase() !== roleFilter.toLowerCase()) return false;
+        if (statusFilter !== "all" && u.statusLabel.toLowerCase() !== statusFilter.toLowerCase()) return false;
+        if (!q) return true;
+        return [u.autoNumberDisplay, u.name, u.email, u.roleLabel, u.statusLabel, u.mostUsedPage]
+          .filter(Boolean)
+          .some((v) => String(v).toLowerCase().includes(q));
+      });
 
-  const pageOptions = useMemo(() => {
-    const fromStats = (statsPayload?.pageAnalytics || []).map((p) => p.pageName).filter(Boolean);
-    const set = new Set([...PAGE_PRESETS.filter(Boolean), ...fromStats]);
-    return ["", ...[...set].sort((a, b) => a.localeCompare(b))];
-  }, [statsPayload]);
+    list.sort((a, b) => {
+      let cmp = 0;
+      if (sortBy === "actionsToday" || sortBy === "timeSpentMsToday") {
+        cmp = (Number(a[sortBy]) || 0) - (Number(b[sortBy]) || 0);
+      } else if (sortBy === "created_at") {
+        cmp = (Date.parse(a.created_at || "") || 0) - (Date.parse(b.created_at || "") || 0);
+      } else if (sortBy === "role") {
+        cmp = String(a.roleLabel).localeCompare(String(b.roleLabel), undefined, { sensitivity: "base" });
+      } else if (sortBy === "status") {
+        cmp = String(a.statusLabel).localeCompare(String(b.statusLabel), undefined, { sensitivity: "base" });
+      } else if (sortBy === "auto_number") {
+        cmp = String(a.autoNumberDisplay).localeCompare(String(b.autoNumberDisplay), undefined, { numeric: true, sensitivity: "base" });
+      } else {
+        cmp = String(a[sortBy] || "").localeCompare(String(b[sortBy] || ""), undefined, {
+          numeric: true,
+          sensitivity: "base",
+        });
+      }
+      return sortOrder === "asc" ? cmp : -cmp;
+    });
 
-  const chartData = useMemo(() => {
-    const rows = statsPayload?.pageAnalytics || [];
-    return rows.slice(0, 8).map((r) => ({
-      name: r.pageName.length > 18 ? `${r.pageName.slice(0, 16)}…` : r.pageName,
-      full: r.pageName,
-      visits: r.totalVisits,
-      avgMs: r.avgTimeSpentMs,
-    }));
-  }, [statsPayload]);
+    return list;
+  }, [allUsers, summaryByUserId, search, roleFilter, statusFilter, sortBy, sortOrder]);
 
-  const statCards = statsPayload?.stats;
+  useEffect(() => {
+    const visible = new Set(sortedUsers.map((u) => u.id));
+    setSelectedIds((prev) => prev.filter((id) => visible.has(id)));
+  }, [sortedUsers]);
+
+  const allSelected = useMemo(
+    () => sortedUsers.length > 0 && sortedUsers.every((u) => selectedIds.includes(u.id)),
+    [sortedUsers, selectedIds]
+  );
+
+  const someSelected = useMemo(
+    () => sortedUsers.some((u) => selectedIds.includes(u.id)) && !allSelected,
+    [sortedUsers, selectedIds, allSelected]
+  );
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someSelected;
+    }
+  }, [someSelected]);
+
+  const toggleSelect = (id) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleSelectAll = () => {
+    if (allSelected) {
+      setSelectedIds([]);
+      return;
+    }
+    setSelectedIds(sortedUsers.map((u) => u.id));
+  };
+
+  const handleExport = async () => {
+    const rowsToExport = selectedIds.length
+      ? sortedUsers.filter((u) => selectedIds.includes(u.id))
+      : sortedUsers;
+    if (!rowsToExport.length) return;
+
+    setExporting(true);
+    try {
+      downloadCsvFile({
+        filename: `audit-trail-users-${summaryDate}.csv`,
+        headers: [
+          "User No.",
+          "User Name",
+          "Created Date",
+          "Status",
+          "Role",
+          "Email",
+          "Actions",
+          "Time Spent",
+          "Top Page",
+        ],
+        rows: rowsToExport.map((u) => [
+          u.autoNumberDisplay,
+          u.name || "-",
+          formatDateTimeIST(u.created_at),
+          u.statusLabel,
+          u.roleLabel,
+          u.email || "-",
+          u.actionsToday,
+          formatMs(u.timeSpentMsToday),
+          u.mostUsedPage || "-",
+        ]),
+      });
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const activeTabObj = useMemo(
+    () => openUserTabs.find((t) => t.id === activeWorkspaceTab) || null,
+    [openUserTabs, activeWorkspaceTab]
+  );
 
   return (
-    <main className="space-y-8 p-6 text-slate-900">
-      <div>
-        <h1 className="text-2xl font-semibold text-slate-900">Audit Trail</h1>
-        <p className="mt-1 text-sm text-slate-500">Session activity, page visits, and key actions across the app.</p>
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <label className="text-xs font-medium text-slate-600">
-            Summary date
-            <input
-              type="date"
-              value={summaryDate}
-              onChange={(e) => setSummaryDate(e.target.value)}
-              className="ml-2 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm"
-            />
-          </label>
+    <main className="min-h-full space-y-2.5 bg-[#f3f3f3] p-2.5 sm:p-3 text-[#181818]">
+      {/* Salesforce Lightning Console Workspace Tabs (visible when user record tabs are open) */}
+      {openUserTabs.length > 0 ? (
+        <div className="flex items-center gap-1 overflow-x-auto rounded-lg border border-[#dddbda] bg-white px-2 pt-1.5 shadow-2xs">
           <button
             type="button"
-            onClick={loadSummary}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            onClick={returnToList}
+            className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-1.5 text-xs font-semibold transition ${
+              activeWorkspaceTab === "overview"
+                ? "border-[#0176d3] bg-[#eef4ff]/60 text-[#0176d3]"
+                : "border-transparent text-[#706e6b] hover:bg-[#f3f3f3] hover:text-[#181818]"
+            }`}
           >
-            Refresh summary
+            <Users className="h-3.5 w-3.5" />
+            <span>Audit Trail List</span>
           </button>
-        </div>
-      </div>
 
-      {statsError ? (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">{statsError}</div>
+          {openUserTabs.map((tab) => {
+            const isActive = activeWorkspaceTab === tab.id;
+            return (
+              <div
+                key={tab.id}
+                onClick={() => {
+                  setActiveWorkspaceTab(tab.id);
+                  if (typeof window !== "undefined") {
+                    const url = new URL(window.location.href);
+                    url.searchParams.set("userId", tab.id);
+                    window.history.replaceState({}, "", url.toString());
+                  }
+                }}
+                role="tab"
+                aria-selected={isActive}
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setActiveWorkspaceTab(tab.id);
+                  }
+                }}
+                className={`group inline-flex max-w-[210px] shrink-0 cursor-pointer items-center gap-1.5 border-b-2 px-2.5 py-1.5 text-xs font-semibold transition ${
+                  isActive
+                    ? "border-[#0176d3] bg-[#eef4ff]/60 text-[#0176d3]"
+                    : "border-transparent text-[#444444] hover:bg-[#f3f3f3] hover:text-[#181818]"
+                }`}
+              >
+                <Avatar name={tab.user.name} imageUrl={tab.user.avatar} size="xs" />
+                <span className="truncate">{tab.user.name || "User"}</span>
+                <button
+                  type="button"
+                  aria-label={`Close ${tab.user.name} tab`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeUserWorkspaceTab(tab.id);
+                  }}
+                  className="ml-0.5 rounded p-0.5 text-[#706e6b] opacity-70 transition hover:bg-[#dddbda] hover:text-[#181818] group-hover:opacity-100"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
       ) : null}
 
-      <section className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Total sessions today</p>
-          <p className="mt-2 text-3xl font-semibold text-slate-900">
-            {statsLoading ? "…" : statCards?.totalSessionsToday ?? 0}
-          </p>
-        </div>
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Most active user</p>
-          <p className="mt-2 text-lg font-semibold text-slate-900">
-            {statsLoading ? "…" : statCards?.mostActiveUser?.name || "—"}
-          </p>
-          {statCards?.mostActiveUser?.role ? (
-            <p className="text-xs text-slate-500">{statCards.mostActiveUser.role}</p>
-          ) : null}
-        </div>
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Most visited page</p>
-          <p className="mt-2 text-lg font-semibold text-slate-900">
-            {statsLoading ? "…" : statCards?.mostVisitedPage || "—"}
-          </p>
-          {statCards?.mostVisitedCount != null ? (
-            <p className="text-xs text-slate-500">{statCards.mostVisitedCount} visits</p>
-          ) : null}
-        </div>
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Total actions today</p>
-          <p className="mt-2 text-3xl font-semibold text-slate-900">
-            {statsLoading ? "…" : statCards?.totalActionsToday ?? 0}
-          </p>
-        </div>
-      </section>
-
-      <section>
-        <h2 className="mb-3 text-lg font-semibold text-slate-900">User activity summary</h2>
-        {statsLoading ? (
-          <p className="text-sm text-slate-500">Loading…</p>
-        ) : !(statsPayload?.userSummaries || []).length ? (
-          <p className="text-sm text-slate-500">No activity for this date.</p>
-        ) : (
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            {(statsPayload.userSummaries || []).map((row) => (
-              <div key={row.user.id} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                <div className="flex items-start gap-3">
-                  <Avatar name={row.user.name} imageUrl={row.user.avatar} size="lg" />
-                  <div className="min-w-0 flex-1">
-                    <p className="font-semibold text-slate-900">{row.user.name}</p>
-                    <p className="text-xs text-slate-500">{row.user.role || "User"}</p>
-                    <p className="mt-2 text-xs text-slate-600">
-                      Last seen: {formatTimelineWhen(row.lastSeen)}
-                    </p>
-                  </div>
+      {activeTabObj ? (
+        <UserAuditRecordView
+          key={activeTabObj.id}
+          user={activeTabObj.user}
+          isAdmin={!!sessionUser?.is_admin}
+          activeSubTab={activeTabObj.subTab}
+          onSubTabChange={(subTab) => updateUserSubTab(activeTabObj.id, subTab)}
+          onBack={returnToList}
+        />
+      ) : (
+        <>
+          {/* Salesforce Object List Header */}
+          <section className="rounded-lg border border-[#dddbda] bg-white px-3 py-2 shadow-2xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#0176d3] text-white">
+                  <ScrollText size={15} />
                 </div>
-                <dl className="mt-4 grid grid-cols-2 gap-2 text-sm">
-                  <div>
-                    <dt className="text-xs text-slate-500">Time today</dt>
-                    <dd className="font-medium text-slate-900">{formatMs(row.timeSpentMsToday)}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-slate-500">Top page</dt>
-                    <dd className="truncate font-medium text-slate-900" title={row.mostUsedPage}>
-                      {row.mostUsedPage}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-slate-500">Actions today</dt>
-                    <dd className="font-medium text-slate-900">{row.actionsToday}</dd>
-                  </div>
-                </dl>
-                <div className="mt-3">
-                  <p className="text-xs font-medium text-slate-500">Top pages</p>
-                  <div className="mt-1 flex h-2 overflow-hidden rounded-full bg-slate-100">
-                    {(() => {
-                      const parts = row.topPages || [];
-                      const sum = parts.reduce((s, p) => s + p.count, 0) || 1;
-                      return parts.map((p, i) => {
-                        const pct = Math.round((p.count / sum) * 100);
-                        const hue = [221, 139, 91][i % 3];
-                        return (
-                          <div
-                            key={`${p.name}-${i}`}
-                            title={`${p.name}: ${p.count}`}
-                            className="h-full"
-                            style={{ width: `${pct}%`, backgroundColor: `hsl(${hue}, 70%, 45%)` }}
-                          />
-                        );
-                      });
-                    })()}
-                  </div>
-                  <ul className="mt-1 flex flex-wrap gap-2 text-[11px] text-slate-600">
-                    {(row.topPages || []).map((p) => (
-                      <li key={p.name}>
-                        {p.name} ({p.count})
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="mb-4 text-lg font-semibold text-slate-900">Activity timeline</h2>
-        <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
-          <div className="flex flex-wrap items-end gap-3">
-            {sessionUser?.is_admin ? (
-              <label className="text-xs font-medium text-slate-600">
-                User
-                <select
-                  value={filterUserId}
-                  onChange={(e) => setFilterUserId(e.target.value)}
-                  className="ml-2 mt-1 block rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm"
-                >
-                  <option value="">All users</option>
-                  {allUsers.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : (
-              <label className="text-xs font-medium text-slate-600">
-                User
-                <select disabled className="ml-2 mt-1 block rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-sm text-slate-500">
-                  <option>Current user</option>
-                </select>
-              </label>
-            )}
-          <label className="text-xs font-medium text-slate-600">
-            Page
-            <select
-              value={filterPage}
-              onChange={(e) => setFilterPage(e.target.value)}
-              className="ml-2 mt-1 block max-w-[220px] rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm"
-            >
-              {pageOptions.map((p) => (
-                <option key={p || "all"} value={p}>
-                  {p || "All pages"}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="text-xs font-medium text-slate-600">
-            Date
-            <select
-              value={dateMode}
-              onChange={(e) => setDateMode(e.target.value)}
-              className="ml-2 mt-1 block rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm"
-            >
-              <option value="today">Today</option>
-              <option value="7">Last 7 days</option>
-              <option value="30">Last 30 days</option>
-              <option value="custom">Custom</option>
-            </select>
-          </label>
-          {dateMode === "custom" ? (
-            <label className="text-xs font-medium text-slate-600">
-              Day
-              <input
-                type="date"
-                value={customDate}
-                onChange={(e) => setCustomDate(e.target.value)}
-                className="ml-2 mt-1 block rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm"
-              />
-            </label>
-          ) : null}
-          <label className="text-xs font-medium text-slate-600">
-            Event type
-            <select
-              value={filterEvent}
-              onChange={(e) => setFilterEvent(e.target.value)}
-              className="ml-2 mt-1 block rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm"
-            >
-              {EVENT_TYPES.map((o) => (
-                <option key={o.value || "all"} value={o.value}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          </div>
-          <button
-            type="button"
-            onClick={() => exportCsv().catch((e) => setTimelineError(e?.message || "Export failed."))}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            <Download size={16} />
-            Export CSV
-          </button>
-        </div>
-
-        {timelineError ? (
-          <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{timelineError}</div>
-        ) : null}
-
-        <p className="mb-3 text-sm text-slate-600">
-          Showing <span className="font-semibold text-slate-900">{timeline.length}</span> of{" "}
-          <span className="font-semibold text-slate-900">{totalLogs}</span> total logs
-        </p>
-
-        {timelineLoading ? (
-          <p className="text-sm text-slate-500">Loading timeline…</p>
-        ) : timeline.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-8 text-center text-sm text-slate-600">
-            No activity found for selected filters
-          </div>
-        ) : (
-          <div
-            ref={timelineRef}
-            className="audit-scroll relative h-[500px] overflow-y-auto rounded-xl border border-slate-200"
-          >
-            <ul className="divide-y divide-slate-100">
-              {timeline.map((row, idx) => {
-                const u = row.user;
-                return (
-                  <li
-                    key={`${row.id}-${row.created_at}-${idx}`}
-                    className="flex cursor-pointer flex-wrap items-start gap-3 px-4 py-4 hover:bg-slate-50"
-                    onClick={(e) => {
-                      const nextTop = e.currentTarget.offsetTop + 8;
-                      const nextLeft = 12;
-                      setPopupPos({ top: nextTop, left: nextLeft });
-                      setSelectedLog(row);
-                    }}
-                  >
-                    <Avatar name={u?.name || "User"} imageUrl={u?.avatar} size="md" />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-sm font-medium text-slate-900">{u?.name || "User"}</p>
-                        <span className="text-xs text-slate-500">{formatTimelineWhen(row.created_at)}</span>
-                      </div>
-                      <p className="mt-1 text-sm text-slate-800">{describeLog(row)}</p>
-                      {row.details ? <p className="mt-1 text-xs text-slate-500">{row.details}</p> : null}
-                      <div className="mt-1 flex flex-wrap items-center gap-2">
-                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
-                          {row.page_name || "—"}
-                        </span>
-                        {row.event_type === "page_visit" && row.time_spent_ms > 0 ? (
-                          <span className="text-xs text-slate-500">{formatMs(row.time_spent_ms)}</span>
-                        ) : null}
-                      </div>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-            <div className="px-4 py-3 text-center text-xs text-slate-500">
-              {loadingMore ? (
-                <span className="inline-flex items-center gap-2">
-                  <span className="h-3 w-3 animate-spin rounded-full border-2 border-slate-300 border-t-slate-700" />
-                  Loading more…
+                <h1 className="text-sm font-bold text-[#032d60]">Audit Trail</h1>
+                <span className="rounded bg-[#f3f3f3] px-1.5 py-0.5 text-[11px] font-semibold text-[#706e6b]">
+                  {sortedUsers.length}
                 </span>
-              ) : hasMore ? (
-                "Scroll to load more"
-              ) : (
-                "No more records"
-              )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div className="relative w-full sm:w-52">
+                  <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[#706e6b]" />
+                  <input
+                    type="search"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Search user name, email, role..."
+                    className="h-8 w-full rounded-md border border-[#c9c9c9] bg-white pl-8 pr-2.5 text-xs text-[#181818] outline-none focus:border-[#0176d3]"
+                  />
+                </div>
+                <input
+                  type="date"
+                  value={summaryDate}
+                  onChange={(e) => setSummaryDate(e.target.value)}
+                  aria-label="Audit date"
+                  className="h-8 rounded-md border border-[#c9c9c9] bg-white px-2 text-xs text-[#181818] outline-none focus:border-[#0176d3]"
+                />
+                <select
+                  value={roleFilter}
+                  onChange={(e) => setRoleFilter(e.target.value)}
+                  aria-label="Filter by role"
+                  className="h-8 rounded-md border border-[#c9c9c9] bg-white px-2 text-xs font-medium text-[#181818] outline-none focus:border-[#0176d3]"
+                >
+                  <option value="all">All Roles</option>
+                  <option value="Admin">Admin</option>
+                  <option value="User">User</option>
+                </select>
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  aria-label="Filter by status"
+                  className="h-8 rounded-md border border-[#c9c9c9] bg-white px-2 text-xs font-medium text-[#181818] outline-none focus:border-[#0176d3]"
+                >
+                  <option value="all">All Status</option>
+                  <option value="Active">Active</option>
+                  <option value="Pending">Pending</option>
+                  <option value="Inactive">Inactive</option>
+                </select>
+                <ViewModeToggle view={viewMode} onChange={setViewMode} />
+                <ExportButton
+                  onClick={handleExport}
+                  disabled={sortedUsers.length === 0 || exporting}
+                  label={selectedIds.length ? `Export (${selectedIds.length})` : "Export"}
+                />
+              </div>
             </div>
-            {selectedLog ? (
-              <div
-                ref={popupRef}
-                className="absolute z-30 w-[320px] rounded-xl border border-slate-200 bg-white p-4 shadow-xl"
-                style={{ top: popupPos.top, left: popupPos.left }}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <h4 className="text-sm font-semibold text-slate-900">{describeLog(selectedLog)}</h4>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedLog(null)}
-                    className="rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-700"
-                  >
-                    <X size={14} />
-                  </button>
-                </div>
 
-                <div className="mt-3 flex items-center gap-2">
-                  <Avatar name={selectedLog.user?.name || "User"} imageUrl={selectedLog.user?.avatar} size="sm" />
-                  <p className="text-sm text-slate-700">
-                    <span className="font-medium text-slate-900">Who:</span> {selectedLog.user?.name || "User"}
-                  </p>
-                </div>
-
-                <p className="mt-2 text-xs text-slate-500">
-                  <span className="font-medium text-slate-700">When:</span> {formatExactWhen(selectedLog.created_at)}
-                </p>
-                <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-medium text-slate-700">Page:</span>
-                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
-                    {selectedLog.page_name || "—"}
-                  </span>
-                  {selectedLog.event_type === "page_visit" && selectedLog.time_spent_ms > 0 ? (
-                    <span className="text-xs text-slate-500">
-                      <span className="font-medium text-slate-700">Duration:</span> {formatMs(selectedLog.time_spent_ms)}
-                    </span>
-                  ) : null}
-                </div>
-
-                <div className="mt-3 rounded-lg border border-blue-100 bg-blue-50 px-3 py-2">
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-blue-700">What changed</p>
-                  {parseDetails(selectedLog.details).length ? (
-                    <div className="mt-1 space-y-1">
-                      {parseDetails(selectedLog.details).map((line, idx) => (
-                        <p key={`${line}-${idx}`} className="text-sm text-slate-800">
-                          {line}
-                        </p>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="mt-1 text-sm text-slate-800">No additional details provided.</p>
-                  )}
-                </div>
-
-                <p className="mt-3 text-[11px] text-slate-400">Session ID: {selectedLog.session_id || "—"}</p>
+            {statsError ? (
+              <div className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-900">
+                {statsError}
               </div>
             ) : null}
-          </div>
-        )}
-      </section>
+          </section>
 
-      <style jsx global>{`
-        .audit-scroll::-webkit-scrollbar {
-          width: 8px;
-        }
-        .audit-scroll::-webkit-scrollbar-track {
-          background: transparent;
-        }
-        .audit-scroll::-webkit-scrollbar-thumb {
-          background: rgba(100, 116, 139, 0.35);
-          border-radius: 999px;
-        }
-        .audit-scroll::-webkit-scrollbar-thumb:hover {
-          background: rgba(100, 116, 139, 0.55);
-        }
-      `}</style>
-
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="mb-4 text-lg font-semibold text-slate-900">Page analytics</h2>
-        {statsLoading ? (
-          <p className="text-sm text-slate-500">Loading…</p>
-        ) : !chartData.length ? (
-          <p className="text-sm text-slate-500">No page visit data for this date.</p>
-        ) : (
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-            <div className="h-72 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={chartData} margin={{ top: 8, right: 8, left: 8, bottom: 40 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="name" tick={{ fontSize: 10 }} interval={0} angle={-25} textAnchor="end" height={60} />
-                  <YAxis tick={{ fontSize: 11 }} allowDecimals={false} />
-                  <Tooltip
-                    formatter={(value, name, props) => [value, name === "visits" ? "Visits" : name]}
-                    labelFormatter={(_, payload) => payload?.[0]?.payload?.full || ""}
-                  />
-                  <Bar dataKey="visits" fill="#4f46e5" radius={[4, 4, 0, 0]} name="visits" />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b border-slate-200 text-xs uppercase text-slate-500">
-                  <tr>
-                    <th className="py-2 pr-2">Page</th>
-                    <th className="py-2 pr-2">Visits</th>
-                    <th className="py-2 pr-2">Avg time</th>
-                    <th className="py-2">Top user</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(statsPayload?.pageAnalytics || []).map((r) => (
-                    <tr key={r.pageName} className="border-b border-slate-100">
-                      <td className="py-2 pr-2 font-medium text-slate-900">{r.pageName}</td>
-                      <td className="py-2 pr-2">{r.totalVisits}</td>
-                      <td className="py-2 pr-2">{formatMs(r.avgTimeSpentMs)}</td>
-                      <td className="py-2">{r.topUser?.name || "—"}</td>
+          {/* Salesforce List View / Kanban View */}
+          <section className="overflow-hidden rounded-lg border border-[#dddbda] bg-white shadow-2xs">
+            {usersLoading || statsLoading ? (
+              <div className="p-3">
+                <TableSkeleton rows={6} cols={9} />
+              </div>
+            ) : sortedUsers.length === 0 ? (
+              <div className="flex flex-col items-center justify-center py-12 text-center">
+                <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-[#eef4ff] text-[#0176d3]">
+                  <Users size={24} />
+                </div>
+                <h3 className="text-sm font-semibold text-[#181818]">No audit records found</h3>
+                <p className="mt-1 text-xs text-[#706e6b]">Try adjusting your search or filter criteria.</p>
+              </div>
+            ) : viewMode === "list" ? (
+              <div className="overflow-x-auto">
+                <table className="salesforce-table min-w-full">
+                  <thead>
+                    <tr>
+                      <th className="w-10 text-center">
+                        <input
+                          ref={selectAllRef}
+                          type="checkbox"
+                          checked={allSelected}
+                          onChange={toggleSelectAll}
+                          aria-label="Select all users"
+                          className="h-3.5 w-3.5 cursor-pointer accent-[#0176d3]"
+                        />
+                      </th>
+                      <SortableHeader label="User No." sortKey="auto_number" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                      <SortableHeader label="User Name" sortKey="name" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                      <SortableHeader label="Created Date" sortKey="created_at" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                      <SortableHeader label="Status" sortKey="status" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                      <SortableHeader label="Role" sortKey="role" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                      <SortableHeader label="Email" sortKey="email" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                      <SortableHeader label="Actions" sortKey="actionsToday" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                      <SortableHeader label="Time Spent" sortKey="timeSpentMsToday" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                      <SortableHeader label="Top Page" sortKey="mostUsedPage" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {sortedUsers.map((u) => {
+                      const isSelected = selectedIds.includes(u.id);
+                      const statusStyles =
+                        u.statusLabel === "Active"
+                          ? "border-emerald-200 bg-emerald-50 text-[#2e844a]"
+                          : u.statusLabel === "Pending"
+                          ? "border-amber-200 bg-amber-50 text-[#dd7a01]"
+                          : "border-red-200 bg-red-50 text-[#ba0517]";
+
+                      return (
+                        <tr key={u.id} className={isSelected ? "bg-[#eef4ff]/60" : ""}>
+                          <td className="w-10 text-center">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => toggleSelect(u.id)}
+                              aria-label={`Select ${u.name}`}
+                              className="h-3.5 w-3.5 cursor-pointer accent-[#0176d3]"
+                            />
+                          </td>
+                          <td className="whitespace-nowrap">
+                            <Link
+                              href={`/audit-trail?userId=${encodeURIComponent(u.id)}`}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                openUserWorkspaceTab(u);
+                              }}
+                              className="inline-block rounded bg-[#eef4ff] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#0176d3] hover:underline"
+                            >
+                              {u.autoNumberDisplay}
+                            </Link>
+                          </td>
+                          <td>
+                            <div className="flex items-center gap-2">
+                              <Avatar name={u.name} imageUrl={u.avatar} size="xs" />
+                              <Link
+                                href={`/audit-trail?userId=${encodeURIComponent(u.id)}`}
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  openUserWorkspaceTab(u);
+                                }}
+                                className="font-semibold text-[#0176d3] hover:underline"
+                              >
+                                {u.name || "—"}
+                              </Link>
+                            </div>
+                          </td>
+                          <td className="whitespace-nowrap text-xs text-[#444444]">
+                            {formatDateTimeIST(u.created_at)}
+                          </td>
+                          <td>
+                            <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold ${statusStyles}`}>
+                              {u.statusLabel}
+                            </span>
+                          </td>
+                          <td>
+                            <span
+                              className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                                u.is_admin ? "bg-[#eef4ff] text-[#0176d3]" : "bg-[#f3f3f3] text-[#444444]"
+                              }`}
+                            >
+                              {u.roleLabel}
+                            </span>
+                          </td>
+                          <td className="text-xs text-[#444444]">{u.email || "—"}</td>
+                          <td className="font-semibold text-[#181818]">{u.actionsToday}</td>
+                          <td className="whitespace-nowrap text-xs text-[#444444]">{formatMs(u.timeSpentMsToday)}</td>
+                          <td className="max-w-[160px] truncate text-xs text-[#444444]" title={u.mostUsedPage}>
+                            {u.mostUsedPage || "—"}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="p-3">
+                <KanbanBoard
+                  columns={["Active", "Pending", "Inactive"].map((st) => ({
+                    key: st,
+                    label: st,
+                    items: sortedUsers.filter((u) => u.statusLabel === st),
+                  }))}
+                  emptyText="No users"
+                  renderCard={(u) => (
+                    <article
+                      key={u.id}
+                      className="rounded-md border border-[#dddbda] bg-white p-3 shadow-2xs transition hover:border-[#0176d3]"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <Avatar name={u.name} imageUrl={u.avatar} size="xs" />
+                          <Link
+                            href={`/audit-trail?userId=${encodeURIComponent(u.id)}`}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              openUserWorkspaceTab(u);
+                            }}
+                            className="truncate text-xs font-semibold text-[#0176d3] hover:underline"
+                          >
+                            {u.name || "—"}
+                          </Link>
+                        </div>
+                        <Link
+                          href={`/audit-trail?userId=${encodeURIComponent(u.id)}`}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            openUserWorkspaceTab(u);
+                          }}
+                          className="shrink-0 rounded bg-[#eef4ff] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#0176d3] hover:underline"
+                        >
+                          {u.autoNumberDisplay}
+                        </Link>
+                      </div>
+                      <p className="mt-1.5 truncate text-[11px] text-[#706e6b]">{u.email || "—"}</p>
+                      <div className="mt-2 flex items-center justify-between border-t border-[#f3f3f3] pt-2 text-[11px] text-[#444444]">
+                        <span>{u.actionsToday} actions</span>
+                        <span>{formatMs(u.timeSpentMsToday)}</span>
+                      </div>
+                    </article>
+                  )}
+                />
+              </div>
+            )}
+          </section>
+
+          {selectedIds.length > 0 ? (
+            <div className="fixed bottom-4 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-full border border-[#dddbda] bg-white px-4 py-2 shadow-xl">
+              <span className="text-xs font-semibold text-[#181818]">{selectedIds.length} selected</span>
+              <button
+                type="button"
+                onClick={handleExport}
+                disabled={exporting}
+                className="rounded-full border border-[#0176d3] bg-[#eef4ff] px-3 py-1 text-xs font-semibold text-[#0176d3] hover:bg-[#dcebff] disabled:opacity-50"
+              >
+                Export Selected
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedIds([])}
+                className="rounded-full border border-[#dddbda] bg-white px-3 py-1 text-xs font-semibold text-[#444444] hover:bg-[#f3f3f3]"
+              >
+                Clear
+              </button>
             </div>
-          </div>
-        )}
-      </section>
+          ) : null}
+        </>
+      )}
     </main>
   );
 }

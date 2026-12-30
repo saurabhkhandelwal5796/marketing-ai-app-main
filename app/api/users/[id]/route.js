@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getSupabaseServerClient } from "../../../../lib/supabaseServer";
 import { getSessionFromCookies } from "../../../../lib/authSession";
 import { hashPassword } from "../../../../lib/passwords";
+import { computeAutoNumberMap } from "../../../../lib/objectUtils";
 
 export async function GET(_req, { params }) {
   try {
@@ -17,7 +18,7 @@ export async function GET(_req, { params }) {
     const supabase = getSupabaseServerClient();
     let { data, error } = await supabase
       .from("users")
-      .select("id,name,email,role,avatar,is_admin,status,created_at")
+      .select("id,name,email,role,avatar,is_admin,status,company,created_at")
       .eq("id", id)
       .maybeSingle();
     if (error && String(error.message || "").includes("status")) {
@@ -31,7 +32,15 @@ export async function GET(_req, { params }) {
     }
     if (error) throw new Error(error.message);
     if (!data) return NextResponse.json({ error: "User not found." }, { status: 404 });
-    return NextResponse.json({ user: { ...data, status: data.status || "Active" } });
+    const { data: allIds } = await supabase.from("users").select("id,created_at");
+    const numMap = computeAutoNumberMap(allIds || [data], "USR", 3);
+    return NextResponse.json({
+      user: {
+        ...data,
+        auto_number: numMap.get(String(data.id)) || "USR-001",
+        status: data.status || "Active",
+      },
+    });
   } catch (e) {
     return NextResponse.json({ error: e?.message || "Failed to fetch user." }, { status: 500 });
   }

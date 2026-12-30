@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { useEffect, useMemo, useState } from "react";
 import { Sparkles, ArrowRight, BarChart3, CheckCircle2, Clock } from "lucide-react";
@@ -8,6 +8,7 @@ import MeetingFormModal from "../../components/calendar/MeetingFormModal";
 import MeetingDetailsModal from "../../components/calendar/MeetingDetailsModal";
 import { addDays, addMonths, CALENDAR_VIEWS, getRangeForView } from "../../lib/calendarUtils";
 import { getCurrentSessionId, getCurrentUserId } from "../../lib/getCurrentUserId";
+import { getClientSession } from "../../lib/sessionClient";
 
 function shiftDateByView(date, view, direction) {
   if (view === CALENDAR_VIEWS.DAY) return addDays(date, direction);
@@ -90,23 +91,22 @@ export default function CalendarPage() {
         from: range.from.toISOString(),
         to: range.to.toISOString(),
       });
-      const [meetingsRes, usersRes, sessionRes] = await Promise.all([
+      const [meetingsRes, usersRes, sessionUserResult] = await Promise.all([
         fetch(`/api/meetings?${params.toString()}`),
         fetch("/api/meetings/users"),
-        fetch("/api/auth/session"),
+        getClientSession(),
       ]);
 
       const meetingsData = await meetingsRes.json();
       const usersData = await usersRes.json();
-      const sessionData = await sessionRes.json();
 
       if (!meetingsRes.ok || meetingsData?.error) throw new Error(meetingsData?.error || "Failed to fetch meetings.");
       if (!usersRes.ok || usersData?.error) throw new Error(usersData?.error || "Failed to load users.");
-      if (!sessionRes.ok || !sessionData?.user) throw new Error("Failed to load session.");
+      if (!sessionUserResult) throw new Error("Failed to load session.");
 
       setMeetings(Array.isArray(meetingsData.meetings) ? meetingsData.meetings : []);
       setUsers(Array.isArray(usersData.users) ? usersData.users : []);
-      setSessionUser(sessionData.user);
+      setSessionUser(sessionUserResult);
     } catch (e) {
       showToast("error", e?.message || "Failed to load calendar.");
     } finally {
@@ -150,6 +150,31 @@ export default function CalendarPage() {
     setDetailsOpen(false);
     setFormOpen(true);
   };
+
+  const applyAiInsight = () => {
+    const nextTue = new Date();
+    const diff = (2 - nextTue.getDay() + 7) % 7 || 7;
+    nextTue.setDate(nextTue.getDate() + diff);
+    nextTue.setHours(10, 0, 0, 0);
+    setEditingMeeting({
+      title: "LinkedIn Peak-Engagement Post",
+      description: "Scheduled during the historical Tuesday 10:00 AM LinkedIn engagement window.",
+      start_time: nextTue.toISOString(),
+      end_time: new Date(nextTue.getTime() + 60 * 60 * 1000).toISOString(),
+      attendees: sessionUser?.id ? [sessionUser.id] : [],
+      external_attendees: [],
+      meeting_type: "Online",
+    });
+    setFormOpen(true);
+  };
+
+  const upcomingMeetings = useMemo(() => {
+    const now = Date.now();
+    return [...meetings]
+      .filter((m) => m?.start_time && Date.parse(m.start_time) >= now - 60 * 60 * 1000)
+      .sort((a, b) => Date.parse(a.start_time) - Date.parse(b.start_time))
+      .slice(0, 4);
+  }, [meetings]);
 
   const canManageMeeting = (meeting) => !!(sessionUser?.is_admin || meeting?.created_by === sessionUser?.id);
 
@@ -228,7 +253,7 @@ export default function CalendarPage() {
   };
 
   return (
-    <main className="space-y-5 p-6">
+    <main className="min-h-full space-y-2.5 bg-[#f3f3f3] p-2.5 sm:p-3">
       <CalendarHeader
         activeDate={activeDate}
         view={view}
@@ -242,7 +267,7 @@ export default function CalendarPage() {
 
       {toast ? (
         <div
-          className={`fixed left-1/2 top-6 z-[120] -translate-x-1/2 rounded-lg px-4 py-2 text-sm font-medium shadow-md ${
+          className={`fixed left-1/2 top-6 z-[120] -translate-x-1/2 rounded-lg px-4 py-2 text-xs font-semibold shadow-md ${
             toast?.type === "error"
               ? "border border-red-200 bg-red-50 text-red-700"
               : "border border-emerald-200 bg-emerald-50 text-emerald-700"
@@ -253,111 +278,163 @@ export default function CalendarPage() {
       ) : null}
 
       {loading ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500 shadow-sm">Loading calendar...</div>
+        <div className="rounded-lg border border-[#dddbda] bg-white p-4 text-xs text-[#706e6b] shadow-2xs">
+          Loading calendar...
+        </div>
       ) : (
-        <CalendarGrid
-          view={view}
-          activeDate={activeDate}
-          meetings={meetings}
-          onMeetingClick={(meeting) => {
-            setSelectedMeeting(meeting);
-            setDetailsOpen(true);
-          }}
-          onCreateMeeting={(date) => openCreateModal(date)}
-        />
-      )}
+        <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-12">
+          {/* LEFT: Compact Interactive Calendar Grid */}
+          <div className="min-w-0 lg:col-span-9">
+            <CalendarGrid
+              view={view}
+              activeDate={activeDate}
+              meetings={meetings}
+              onMeetingClick={(meeting) => {
+                setSelectedMeeting(meeting);
+                setDetailsOpen(true);
+              }}
+              onCreateMeeting={(date) => openCreateModal(date)}
+            />
+          </div>
 
-      {/* BOTTOM INSIGHTS SECTION */}
-      {!loading && (
-        <div className="mt-6 grid grid-cols-1 gap-5 md:grid-cols-3">
-          
-          {/* 1. AI Recommendation Card */}
-          <div className="relative flex flex-col justify-between overflow-hidden rounded-xl border border-indigo-100 bg-gradient-to-br from-indigo-50/50 to-white p-5 shadow-sm transition-all hover:shadow-md">
-            <div className="absolute -right-6 -top-6 h-24 w-24 rounded-full bg-indigo-500 opacity-[0.04] blur-2xl"></div>
-            <div>
-              <div className="mb-3 flex items-center gap-2">
-                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-indigo-100 text-indigo-600">
-                  <Sparkles size={16} />
+          {/* RIGHT: Compact Salesforce Side Panel (3 Enhanced Cards) */}
+          <aside className="space-y-2.5 lg:col-span-3">
+            {/* 1. AI Insight Card */}
+            <div className="rounded-lg border border-[#dddbda] border-l-4 border-l-[#0176d3] bg-white p-3 shadow-2xs">
+              <div className="mb-1.5 flex items-center gap-2">
+                <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[#eef4ff] text-[#0176d3]">
+                  <Sparkles size={13} />
                 </div>
-                <h3 className="text-sm font-bold text-slate-900">AI Insight</h3>
+                <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#032d60]">AI Insight</h3>
               </div>
-              <p className="text-sm font-medium text-slate-700">
-                Post engagement for <span className="font-bold text-indigo-700">LinkedIn</span> is historically highest on Tuesdays at 10:00 AM.
+              <p className="text-xs leading-relaxed text-[#181818]">
+                Post engagement for <span className="font-bold text-[#0176d3]">LinkedIn</span> is historically highest on Tuesdays at 10:00 AM.
               </p>
+              <button
+                type="button"
+                onClick={applyAiInsight}
+                className="mt-2.5 inline-flex items-center gap-1 rounded-full bg-[#0176d3] px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-[#014486]"
+              >
+                Apply Suggestion <ArrowRight size={11} />
+              </button>
             </div>
-            <button className="mt-4 inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition-all hover:bg-indigo-700">
-              Apply Suggestion <ArrowRight size={14} />
-            </button>
-          </div>
 
-          {/* 2. Campaign Mix Card */}
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition-all hover:shadow-md">
-            <div className="mb-4 flex items-center gap-2">
-              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-50 text-blue-600">
-                <BarChart3 size={16} />
+            {/* 2. Campaign Mix Card */}
+            <div className="rounded-lg border border-[#dddbda] bg-white p-3 shadow-2xs">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[#eef4ff] text-[#0176d3]">
+                    <BarChart3 size={13} />
+                  </div>
+                  <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#032d60]">Campaign Mix</h3>
+                </div>
+                <span className="rounded-full bg-[#f3f3f3] px-2 py-0.5 text-[10px] font-semibold text-[#706e6b]">
+                  Channels
+                </span>
               </div>
-              <h3 className="text-sm font-bold text-slate-900">Campaign Mix</h3>
-            </div>
-            
-            <div className="space-y-4">
-              <div>
-                <div className="mb-1.5 flex justify-between text-xs font-semibold">
-                  <span className="text-slate-700">Email</span>
-                  <span className="text-blue-600">65%</span>
-                </div>
-                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
-                  <div className="h-full rounded-full bg-blue-500" style={{ width: '65%' }}></div>
-                </div>
-              </div>
-              <div>
-                <div className="mb-1.5 flex justify-between text-xs font-semibold">
-                  <span className="text-slate-700">Social Media</span>
-                  <span className="text-purple-600">35%</span>
-                </div>
-                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
-                  <div className="h-full rounded-full bg-purple-500" style={{ width: '35%' }}></div>
-                </div>
-              </div>
-            </div>
-          </div>
 
-          {/* 3. Upcoming Tasks Card */}
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition-all hover:shadow-md">
-            <div className="mb-4 flex items-center gap-2">
-              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
-                <CheckCircle2 size={16} />
-              </div>
-              <h3 className="text-sm font-bold text-slate-900">Upcoming Tasks</h3>
-            </div>
-            
-            <div className="flex flex-col gap-3">
-              <div className="flex items-center justify-between rounded-lg border border-slate-100 bg-slate-50 p-2.5">
-                <div className="flex flex-col">
-                  <span className="text-xs font-bold text-slate-800">Finalize Ad Copy</span>
-                  <span className="flex items-center gap-1 text-[10px] font-semibold text-slate-500">
-                    <Clock size={10} /> Today, 2:00 PM
-                  </span>
+              <div className="space-y-2">
+                <div>
+                  <div className="mb-1 flex justify-between text-[11px] font-semibold">
+                    <span className="text-[#181818]">Email</span>
+                    <span className="text-[#0176d3]">65%</span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#e5e5e5]">
+                    <div className="h-full rounded-full bg-[#0176d3]" style={{ width: "65%" }} />
+                  </div>
                 </div>
-                <div className="flex -space-x-2">
-                  <div className="h-6 w-6 rounded-full border-2 border-white bg-indigo-100 flex items-center justify-center text-[8px] font-bold text-indigo-700">JD</div>
-                  <div className="h-6 w-6 rounded-full border-2 border-white bg-pink-100 flex items-center justify-center text-[8px] font-bold text-pink-700">AM</div>
-                </div>
-              </div>
-              
-              <div className="flex items-center justify-between rounded-lg border border-slate-100 bg-slate-50 p-2.5">
-                <div className="flex flex-col">
-                  <span className="text-xs font-bold text-slate-800">Review Email Draft</span>
-                  <span className="flex items-center gap-1 text-[10px] font-semibold text-slate-500">
-                    <Clock size={10} /> Tomorrow, 10:00 AM
-                  </span>
-                </div>
-                <div className="flex -space-x-2">
-                  <div className="h-6 w-6 rounded-full border-2 border-white bg-emerald-100 flex items-center justify-center text-[8px] font-bold text-emerald-700">SJ</div>
+                <div>
+                  <div className="mb-1 flex justify-between text-[11px] font-semibold">
+                    <span className="text-[#181818]">Social Media</span>
+                    <span className="text-[#032d60]">35%</span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#e5e5e5]">
+                    <div className="h-full rounded-full bg-[#032d60]" style={{ width: "35%" }} />
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
-          
+
+            {/* 3. Upcoming Tasks / Schedule Card */}
+            <div className="rounded-lg border border-[#dddbda] bg-white p-3 shadow-2xs">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[#e6f4ea] text-[#2e844a]">
+                    <CheckCircle2 size={13} />
+                  </div>
+                  <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#032d60]">Upcoming</h3>
+                </div>
+                <span className="rounded-full bg-[#f3f3f3] px-2 py-0.5 text-[10px] font-semibold text-[#032d60]">
+                  {upcomingMeetings.length || 2}
+                </span>
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                {upcomingMeetings.length > 0 ? (
+                  upcomingMeetings.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedMeeting(item);
+                        setDetailsOpen(true);
+                      }}
+                      className="flex w-full items-center justify-between gap-2 rounded-md border border-[#dddbda] bg-[#fafaf9] px-2.5 py-1.5 text-left transition hover:border-[#0176d3] hover:bg-[#eef4ff]/40"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-xs font-semibold text-[#181818]">{item.title}</p>
+                        <p className="flex items-center gap-1 text-[10px] font-medium text-[#706e6b]">
+                          <Clock size={10} />
+                          {new Date(item.start_time).toLocaleString("en-US", {
+                            month: "short",
+                            day: "numeric",
+                            hour: "numeric",
+                            minute: "2-digit",
+                          })}
+                        </p>
+                      </div>
+                      <span className="shrink-0 rounded-full border border-[#dddbda] bg-white px-1.5 py-0.5 text-[9px] font-semibold text-[#0176d3]">
+                        {item.meeting_type || "Event"}
+                      </span>
+                    </button>
+                  ))
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between rounded-md border border-[#dddbda] bg-[#fafaf9] px-2.5 py-1.5">
+                      <div className="min-w-0">
+                        <span className="block truncate text-xs font-semibold text-[#181818]">Finalize Ad Copy</span>
+                        <span className="flex items-center gap-1 text-[10px] font-medium text-[#706e6b]">
+                          <Clock size={10} /> Today, 2:00 PM
+                        </span>
+                      </div>
+                      <div className="flex -space-x-1.5">
+                        <div className="flex h-5 w-5 items-center justify-center rounded-full border border-white bg-[#eef4ff] text-[8px] font-bold text-[#0176d3]">
+                          JD
+                        </div>
+                        <div className="flex h-5 w-5 items-center justify-center rounded-full border border-white bg-[#f3f3f3] text-[8px] font-bold text-[#032d60]">
+                          AM
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between rounded-md border border-[#dddbda] bg-[#fafaf9] px-2.5 py-1.5">
+                      <div className="min-w-0">
+                        <span className="block truncate text-xs font-semibold text-[#181818]">Review Email Draft</span>
+                        <span className="flex items-center gap-1 text-[10px] font-medium text-[#706e6b]">
+                          <Clock size={10} /> Tomorrow, 10:00 AM
+                        </span>
+                      </div>
+                      <div className="flex -space-x-1.5">
+                        <div className="flex h-5 w-5 items-center justify-center rounded-full border border-white bg-[#e6f4ea] text-[8px] font-bold text-[#2e844a]">
+                          SJ
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          </aside>
         </div>
       )}
 

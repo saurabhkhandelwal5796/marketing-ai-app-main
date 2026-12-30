@@ -124,7 +124,9 @@ export async function GET() {
     );
     
     const verifiedArticles = validations.filter(Boolean);
-    return NextResponse.json({ articles: verifiedArticles });
+    return NextResponse.json({
+      articles: verifiedArticles.length > 0 ? verifiedArticles : ARTICLE_POOL,
+    });
   } catch (error) {
     return NextResponse.json({ error: error.message, articles: [] }, { status: 500 });
   }

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getSupabaseServerClient } from "../../../../lib/supabaseServer";
 import { getSessionFromCookies } from "../../../../lib/authSession";
+import { fallbackAutoNumberFromId } from "../../../../lib/objectUtils";
 
 const ALLOWED_FIELDS = new Set([
   "title",
@@ -43,17 +44,38 @@ export async function GET(_req, { params }) {
 
     const milestoneTaskId = parseMilestoneTaskId(id);
     if (milestoneTaskId) {
-      const { data, error } = await supabase
+      let { data, error } = await supabase
         .from("milestone_tasks")
-        .select("id,title,task_type,assignee_id,priority,status,due_date,created_at,milestones!inner(campaign_id,end_date,description)")
+        .select("id,milestone_id,title,description,task_type,assignee_id,priority,status,due_date,created_at,milestones!inner(id,title,campaign_id,end_date,description)")
         .eq("id", milestoneTaskId)
         .single();
+      if (error && /description/i.test(String(error.message || ""))) {
+        const retry = await supabase
+          .from("milestone_tasks")
+          .select("id,milestone_id,title,task_type,assignee_id,priority,status,due_date,created_at,milestones!inner(id,title,campaign_id,end_date,description)")
+          .eq("id", milestoneTaskId)
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
       if (error) throw new Error(error.message);
+      let campaignName = null;
+      let campaignNo = null;
+      if (data?.milestones?.campaign_id) {
+        const { data: camp } = await supabase
+          .from("campaigns")
+          .select("id,name,campaign_no")
+          .eq("id", data.milestones.campaign_id)
+          .maybeSingle();
+        campaignName = camp?.name || null;
+        campaignNo = camp?.campaign_no || null;
+      }
       return NextResponse.json({
         task: {
           id: `milestone:${data.id}`,
+          auto_number: fallbackAutoNumberFromId("TSK", data.id),
           title: data.title,
-          description: data?.milestones?.description || null,
+          description: data?.description || data?.milestones?.description || null,
           assignee_id: data.assignee_id,
           assignee_team: null,
           priority: data?.priority || "Medium",
@@ -64,6 +86,10 @@ export async function GET(_req, { params }) {
           channel_tags: [],
           campaign_context: "Milestone task",
           campaign_id: data?.milestones?.campaign_id || null,
+          campaign_name: campaignName,
+          campaign_no: campaignNo,
+          milestone_id: data?.milestone_id || data?.milestones?.id || null,
+          milestone_name: data?.milestones?.title || null,
           created_at: data.created_at,
         },
       });
@@ -77,7 +103,25 @@ export async function GET(_req, { params }) {
       .eq("id", id)
       .single();
     if (error) throw new Error(error.message);
-    return NextResponse.json({ task: data });
+    let campaignName = null;
+    let campaignNo = null;
+    if (data?.campaign_id) {
+      const { data: camp } = await supabase
+        .from("campaigns")
+        .select("id,name,campaign_no")
+        .eq("id", data.campaign_id)
+        .maybeSingle();
+      campaignName = camp?.name || null;
+      campaignNo = camp?.campaign_no || null;
+    }
+    return NextResponse.json({
+      task: {
+        ...data,
+        auto_number: fallbackAutoNumberFromId("TSK", data.id),
+        campaign_name: campaignName,
+        campaign_no: campaignNo,
+      },
+    });
   } catch (e) {
     return NextResponse.json({ error: e?.message || "Failed to fetch task." }, { status: 500 });
   }
@@ -143,6 +187,15 @@ export async function PATCH(req, { params }) {
 
     if (milestoneTaskId) {
   const milestonePatch = {};
+  if (Object.prototype.hasOwnProperty.call(body || {}, "title") && String(body?.title || "").trim()) {
+    milestonePatch.title = String(body.title).trim();
+  }
+  if (Object.prototype.hasOwnProperty.call(body || {}, "description")) {
+    milestonePatch.description = body?.description ? String(body.description) : "";
+  }
+  if (Object.prototype.hasOwnProperty.call(body || {}, "task_type") && String(body?.task_type || "").trim()) {
+    milestonePatch.task_type = String(body.task_type).trim();
+  }
   if (Object.prototype.hasOwnProperty.call(body || {}, "status")) {
     milestonePatch.status = mapTaskStatusToMilestone(body.status);
   }
@@ -150,26 +203,47 @@ export async function PATCH(req, { params }) {
     milestonePatch.assignee_id = body?.assignee_id || null;
   }
   if (Object.prototype.hasOwnProperty.call(body || {}, "due_date")) {
-  milestonePatch.due_date = body?.due_date || null;
-}
-if (Object.prototype.hasOwnProperty.call(body || {}, "priority")) {
-  const allowed = ["Low", "Medium", "High", "Urgent"];
-  milestonePatch.priority = allowed.includes(body.priority) ? body.priority : "Medium";
-}
-
+    milestonePatch.due_date = body?.due_date || null;
+  }
+  if (Object.prototype.hasOwnProperty.call(body || {}, "priority")) {
+    const allowed = ["Low", "Medium", "High", "Urgent"];
+    milestonePatch.priority = allowed.includes(body.priority) ? body.priority : "Medium";
+  }
 
   if (Object.keys(milestonePatch).length === 0) {
     return NextResponse.json({ error: "No supported fields for milestone task update." }, { status: 400 });
   }
 
-  let updateQuery = supabase
-    .from("milestone_tasks")
-    .update(milestonePatch)
-    .eq("id", milestoneTaskId)
-    .select("id,title,task_type,assignee_id,priority,status,due_date,created_at,milestone_id,milestones!inner(campaign_id,end_date,description)")
-    .single();
-  if (!session.is_admin) updateQuery = updateQuery.eq("assignee_id", session.id);
-  const { data, error } = await updateQuery;
+  const runMilestoneUpdate = async (patchPayload, includeDescCol) => {
+    const selectStr = includeDescCol
+      ? "id,title,description,task_type,assignee_id,priority,status,due_date,created_at,milestone_id,milestones!inner(campaign_id,end_date,description)"
+      : "id,title,task_type,assignee_id,priority,status,due_date,created_at,milestone_id,milestones!inner(campaign_id,end_date,description)";
+    let updateQuery = supabase
+      .from("milestone_tasks")
+      .update(patchPayload)
+      .eq("id", milestoneTaskId)
+      .select(selectStr)
+      .single();
+    if (!session.is_admin) updateQuery = updateQuery.eq("assignee_id", session.id);
+    return updateQuery;
+  };
+
+  let { data, error } = await runMilestoneUpdate(milestonePatch, true);
+  if (error && /description/i.test(String(error.message || ""))) {
+    const fallbackPatch = { ...milestonePatch };
+    delete fallbackPatch.description;
+    if (Object.keys(fallbackPatch).length === 0) {
+      return NextResponse.json({
+        task: {
+          id: `milestone:${milestoneTaskId}`,
+          description: milestonePatch.description || null,
+        },
+      });
+    }
+    const retry = await runMilestoneUpdate(fallbackPatch, false);
+    data = retry.data;
+    error = retry.error;
+  }
   if (error) throw new Error(error.message);
 
   // Recalculate milestone status when task status changes
@@ -219,7 +293,7 @@ if (Object.prototype.hasOwnProperty.call(body || {}, "priority")) {
     task: {
       id: `milestone:${data.id}`,
       title: data.title,
-      description: data?.milestones?.description || null,
+      description: data?.description || data?.milestones?.description || null,
       assignee_id: data.assignee_id,
       assignee_team: null,
       priority: data?.priority || "Medium",

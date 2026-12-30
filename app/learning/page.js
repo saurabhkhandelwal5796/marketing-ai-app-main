@@ -43,12 +43,24 @@ const getCalendarDaysDiff = (d1, d2) => {
 function getYouTubeId(url) {
   try {
     const parsed = new URL(url);
-    if (parsed.hostname.includes("youtu.be")) return parsed.pathname.replace("/", "");
-    if (parsed.hostname.includes("youtube.com")) return parsed.searchParams.get("v") || "";
+    if (parsed.hostname.includes("youtu.be")) return parsed.pathname.replace("/", "").split("/")[0];
+    if (parsed.hostname.includes("youtube.com")) {
+      const vParam = parsed.searchParams.get("v");
+      if (vParam) return vParam;
+      const parts = parsed.pathname.split("/").filter(Boolean);
+      if ((parts[0] === "shorts" || parts[0] === "embed") && parts[1]) return parts[1];
+    }
   } catch {
     return "";
   }
   return "";
+}
+
+function getGreetingPrefix() {
+  const hour = new Date().getHours();
+  if (hour < 12) return "Good Morning";
+  if (hour < 17) return "Good Afternoon";
+  return "Good Evening";
 }
 
 function getDomain(url) {
@@ -131,8 +143,20 @@ export default function LearningPage() {
   const [bookmarks, setBookmarks] = useState([]);
   const [historyList, setHistoryList] = useState([]);
   const [claimedCert, setClaimedCert] = useState(null);
+  const [toastMsg, setToastMsg] = useState("");
+
+  // AI Assistant state
+  const [threads, setThreads] = useState([]);
+  const [activeThreadId, setActiveThreadId] = useState(null);
+  const [chatInput, setChatInput] = useState("");
+  const [chatLoading, setChatLoading] = useState(false);
+  const [searchChatQuery, setSearchChatQuery] = useState("");
+  const [editingThreadId, setEditingThreadId] = useState(null);
+  const [editingTitle, setEditingTitle] = useState("");
 
   const videoRailRef = useRef(null);
+  const assistantChatBottomRef = useRef(null);
+  const activeThread = threads.find((t) => t.id === activeThreadId) || null;
 
   // Fetch all real database records
   const fetchRealData = useCallback(async () => {
@@ -229,8 +253,26 @@ export default function LearningPage() {
       const storedHistory = localStorage.getItem("learning_history");
       if (storedHistory) setHistoryList(JSON.parse(storedHistory));
 
+      const storedThreads = localStorage.getItem("learning_chat_threads");
+      if (storedThreads) {
+        const parsedThreads = JSON.parse(storedThreads);
+        if (Array.isArray(parsedThreads)) {
+          setThreads(parsedThreads);
+          if (parsedThreads.length > 0) setActiveThreadId(parsedThreads[0].id);
+        }
+      }
     } catch {}
   }, []);
+
+  useEffect(() => {
+    if (!toastMsg) return undefined;
+    const t = window.setTimeout(() => setToastMsg(""), 3500);
+    return () => window.clearTimeout(t);
+  }, [toastMsg]);
+
+  useEffect(() => {
+    assistantChatBottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [activeThread?.messages?.length, chatLoading]);
 
   // Real-time time spent tracking interval (POSTs 10-second ticks to the database audit log)
   const postTimeSpentTick = useCallback(async () => {
@@ -321,7 +363,7 @@ export default function LearningPage() {
             });
             fetchRealData();
           })();
-          alert("🎉 Daily Goal Achieved! +200 XP awarded!");
+          setToastMsg("🎉 Daily Goal Achieved! +200 XP awarded!");
         }
       } catch {}
     }
@@ -493,10 +535,10 @@ export default function LearningPage() {
       const calculatedXp = (minutes * 10) + (summary.actionsToday * 50);
 
       return {
-        name: u.name,
+        name: u.name || "User",
         xp: u.id === currentUser?.id ? dbStats.xp : calculatedXp,
         streak: u.id === currentUser?.id ? dbStats.streakDays : (calculatedXp > 0 ? 1 : 0),
-        avatar: u.name.slice(0, 2).toUpperCase(),
+        avatar: (u.name || "U").slice(0, 2).toUpperCase(),
         badges: u.id === currentUser?.id ? badgesList.filter(b => b.unlocked).map(b => b.key) : [],
         isUser: u.id === currentUser?.id
       };
@@ -766,8 +808,8 @@ export default function LearningPage() {
   };
 
   const copyToClipboard = (text) => {
-    navigator.clipboard.writeText(text);
-    alert("Response copied to clipboard!");
+    navigator.clipboard?.writeText(text).catch(() => {});
+    setToastMsg("Response copied to clipboard!");
   };
 
   const exportChat = (thread) => {
@@ -786,12 +828,12 @@ export default function LearningPage() {
 
   const handleSendChatMessage = async (overridePrompt = "") => {
     const text = (overridePrompt || chatInput).trim();
-    if (!text || chatLoading || !activeThreadId) return;
+    const currentThread = threads.find((t) => t.id === activeThreadId);
+    if (!text || chatLoading || !currentThread) return;
 
     setChatInput("");
-    
+
     const userMsg = { role: "user", content: text };
-    const currentThread = threads.find(t => t.id === activeThreadId);
     const updatedMessages = [...currentThread.messages, userMsg];
     
     const updatedThreads = threads.map(t => {
@@ -848,7 +890,7 @@ export default function LearningPage() {
         localStorage.setItem("learning_chat_threads", JSON.stringify(finalThreads));
       } catch {}
     } catch (e) {
-      alert("Error: " + e.message);
+      setToastMsg(`Error: ${e?.message || "Failed to send message."}`);
     } finally {
       setChatLoading(false);
     }
@@ -871,16 +913,30 @@ export default function LearningPage() {
   });
 
   return (
-    <main className="min-h-screen bg-[#F8FAFC] text-[#111827] p-6 overflow-y-auto font-sans leading-relaxed">
+    <main className="min-h-full space-y-2.5 overflow-y-auto bg-[#f3f3f3] p-2.5 sm:p-3 font-sans text-[#181818]">
+      {toastMsg ? (
+        <div className="fixed right-4 top-16 z-[120] flex items-center gap-3 rounded-lg border border-[#0176d3]/30 bg-white px-3.5 py-2 text-xs font-semibold text-[#032d60] shadow-lg">
+          <span>{toastMsg}</span>
+          <button
+            type="button"
+            onClick={() => setToastMsg("")}
+            className="rounded px-1.5 py-0.5 text-[11px] text-[#706e6b] hover:bg-[#f3f3f3]"
+          >
+            Close
+          </button>
+        </div>
+      ) : null}
       
       {/* Top Header Navigation tabs */}
-      <section className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-3">
+      <section className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#dddbda] bg-white px-3 py-2 shadow-2xs">
         <div className="flex items-center gap-2">
-          <GraduationCap className="text-[#2563EB]" size={28} />
-          <h1 className="text-[28px] font-bold text-slate-900 tracking-tight">Learning Center</h1>
+          <div className="flex h-7 w-7 items-center justify-center rounded-md bg-[#0176d3] text-white">
+            <GraduationCap size={15} />
+          </div>
+          <h1 className="text-sm font-bold tracking-tight text-[#032d60]">Learning Center</h1>
         </div>
 
-        <div className="flex gap-1.5 bg-slate-100 p-1 rounded-xl">
+        <div className="flex flex-wrap gap-1 rounded-md border border-[#dddbda] bg-[#f3f3f3] p-0.5">
           {[
             { id: "portal", label: "Learning Portal" },
             { id: "dashboard", label: "My Progress" },
@@ -893,10 +949,10 @@ export default function LearningPage() {
                 setActiveTab(tab.id);
                 if (tab.id === "chat" && threads.length === 0) createNewThread();
               }}
-              className={`rounded-lg px-4 py-1.5 text-[13px] font-semibold transition-all border-0 cursor-pointer ${
+              className={`cursor-pointer rounded border-0 px-3 py-1.5 text-xs font-semibold transition-all ${
                 activeTab === tab.id
-                  ? "bg-white text-[#2563EB] shadow-[0_2px_8px_rgba(0,0,0,0.05)]"
-                  : "text-slate-600 hover:text-slate-900 hover:bg-slate-200/50 bg-transparent"
+                  ? "bg-white text-[#0176d3] shadow-2xs"
+                  : "bg-transparent text-[#706e6b] hover:text-[#181818]"
               }`}
             >
               {tab.label}
@@ -906,89 +962,87 @@ export default function LearningPage() {
       </section>
 
       {logsLoading ? (
-        <section className="py-12 flex flex-col items-center justify-center text-slate-500">
-          <RefreshCw className="animate-spin text-[#2563EB] mb-2" size={24} />
+        <section className="flex flex-col items-center justify-center rounded-lg border border-[#dddbda] bg-white py-10 text-[#706e6b] shadow-2xs">
+          <RefreshCw className="mb-2 animate-spin text-[#0176d3]" size={22} />
           <p className="text-xs font-semibold">Loading real database analytics...</p>
         </section>
       ) : (
         <>
           {/* TAB 1: Learning Hub */}
           {activeTab === "portal" && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start animate-fadeIn">
+            <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-12">
               
               {/* Left Main Stream */}
-              <div className="lg:col-span-8 space-y-6">
+              <div className="space-y-3 lg:col-span-8">
                 
                 {/* Welcome Section Banner */}
-                <section className="bg-white border border-slate-100 rounded-[16px] p-6 shadow-[0_2px_8px_rgba(0,0,0,.05),0_12px_24px_rgba(0,0,0,.08)] hover:-translate-y-0.5 hover:shadow-[0_4px_16px_rgba(0,0,0,0.08),0_16px_32px_rgba(0,0,0,0.12)] transition-all duration-200 ease-out relative overflow-hidden flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
-                  <div className="space-y-2.5">
-                    <h2 className="text-[24px] font-bold text-slate-900 tracking-tight">
-                      Good Morning, {currentUser?.first_name || currentUser?.name || "Saurabh"}!
+                <section className="flex flex-col items-start justify-between gap-4 rounded-lg border border-[#dddbda] bg-white p-4 shadow-2xs md:flex-row md:items-center">
+                  <div className="space-y-1.5">
+                    <h2 className="text-base font-bold text-[#032d60]">
+                      {getGreetingPrefix()}, {currentUser?.first_name || currentUser?.name || "Learner"}!
                     </h2>
-                    <div className="text-[14px] text-slate-600 space-y-1">
-                      <p className="font-semibold text-slate-500">Today&apos;s Progress:</p>
-                      <ul className="list-disc pl-5 space-y-0.5 text-slate-600">
-                        <li>{todayMinutes} Minutes Learned</li>
-                        <li>{todayVideosCount} Videos Completed</li>
-                        <li>{todayArticlesCount} Articles Read</li>
-                      </ul>
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-[#706e6b]">
+                      <span className="font-semibold text-[#181818]">Today&apos;s Progress:</span>
+                      <span className="rounded bg-[#eef4ff] px-2 py-0.5 font-semibold text-[#0176d3]">{todayMinutes}m Learned</span>
+                      <span className="rounded bg-[#f3f3f3] px-2 py-0.5 font-semibold text-[#181818]">{todayVideosCount} Videos</span>
+                      <span className="rounded bg-[#f3f3f3] px-2 py-0.5 font-semibold text-[#181818]">{todayArticlesCount} Articles</span>
                     </div>
                   </div>
 
-                  <div className="w-full md:w-64 bg-slate-50 rounded-xl p-4 border border-slate-100 text-center shrink-0">
-                    <span className="text-[13px] font-semibold text-slate-500 block mb-1">Progress Bar</span>
-                    <span className="text-sm font-mono font-bold text-[#2563EB] tracking-wide block mb-2 bg-white rounded-lg py-1 border border-slate-200">
+                  <div className="w-full shrink-0 rounded-md border border-[#dddbda] bg-[#fafaf9] p-3 text-center md:w-56">
+                    <span className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-[#706e6b]">Daily Goal Progress</span>
+                    <span className="mb-1.5 block rounded border border-[#dddbda] bg-white py-0.5 font-mono text-xs font-bold text-[#0176d3]">
                       {calculateBlockBar(averageCompletion)}
                     </span>
-                    <div className="h-2 w-full bg-slate-200 rounded-full overflow-hidden">
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#e5e5e5]">
                       <div
                         style={{ width: `${averageCompletion}%` }}
-                        className="h-full bg-gradient-to-r from-[#2563EB] to-[#4F46E5] rounded-full"
+                        className="h-full rounded-full bg-[#0176d3]"
                       />
                     </div>
                   </div>
                 </section>
 
-                {/* Continue Learning Grid (loaded dynamically from actual activity logs) */}
-                <section className="space-y-4">
-                  <div className="flex items-center gap-2">
-                    <Clock className="text-[#2563EB]" size={20} />
-                    <h3 className="text-[20px] font-semibold text-slate-900 tracking-tight">Continue Learning</h3>
+                {/* Continue Learning Grid */}
+                <section className="space-y-2.5 rounded-lg border border-[#dddbda] bg-white p-3.5 shadow-2xs">
+                  <div className="flex items-center gap-2 border-b border-[#dddbda] pb-2">
+                    <Clock className="text-[#0176d3]" size={16} />
+                    <h3 className="text-sm font-bold text-[#032d60]">Continue Learning</h3>
                   </div>
 
                   {historyList.length === 0 ? (
-                    <div className="bg-white border border-slate-100 rounded-[16px] p-6 text-center shadow-[0_2px_8px_rgba(0,0,0,.05)]">
-                      <p className="text-[13px] text-slate-500 italic">No learning history found. Explore recommendations below to get started!</p>
+                    <div className="rounded-md border border-dashed border-[#dddbda] bg-[#fafaf9] p-4 text-center">
+                      <p className="text-xs italic text-[#706e6b]">No learning history found. Explore recommendations below to get started!</p>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
                       {historyList.slice(0, 3).map((item) => (
                         <div
                           key={item.url}
-                          className="bg-white border border-slate-100 rounded-[16px] p-4 shadow-[0_2px_8px_rgba(0,0,0,.05),0_12px_24px_rgba(0,0,0,.08)] hover:-translate-y-0.5 hover:shadow-[0_4px_16px_rgba(0,0,0,0.08),0_16px_32px_rgba(0,0,0,0.12)] transition-all duration-200 ease-out flex flex-col justify-between"
+                          className="flex flex-col justify-between rounded-md border border-[#dddbda] bg-[#fafaf9] p-3 transition hover:border-[#0176d3]/50"
                         >
                           <div>
-                            <div className="h-28 w-full bg-slate-100 rounded-xl overflow-hidden mb-3.5 relative border border-slate-100">
+                            <div className="relative mb-2.5 h-24 w-full overflow-hidden rounded border border-[#dddbda] bg-[#f3f3f3]">
                               {/* eslint-disable-next-line @next/next/no-img-element */}
-                              <img src={getCardImage(item, item.type)} alt="" className="w-full h-full object-cover" />
-                              <div className="absolute inset-0 bg-black/10 flex items-center justify-center">
-                                <PlayCircle size={28} className="text-white drop-shadow-md" />
+                              <img src={getCardImage(item, item.type)} alt="" className="h-full w-full object-cover" />
+                              <div className="absolute inset-0 flex items-center justify-center bg-black/15">
+                                <PlayCircle size={24} className="text-white drop-shadow" />
                               </div>
                             </div>
 
-                            <span className="inline-block rounded bg-[#2563EB]/10 px-2 py-0.5 text-[10px] font-bold text-[#2563EB] uppercase tracking-wider mb-2">
+                            <span className="mb-1.5 inline-block rounded bg-[#eef4ff] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#0176d3]">
                               {item.category || item.type}
                             </span>
-                            <h4 className="text-[14px] font-bold text-slate-900 leading-snug line-clamp-2">{item.title}</h4>
-                            <p className="text-[13px] text-slate-500 leading-normal mt-1.5 line-clamp-2">
-                              {item.takeaway || item.description || "Continue exploring this resources."}
+                            <h4 className="line-clamp-2 text-xs font-bold leading-snug text-[#181818]">{item.title}</h4>
+                            <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-[#706e6b]">
+                              {item.takeaway || item.description || "Continue exploring this resource."}
                             </p>
                           </div>
 
-                          <div className="mt-4 pt-3.5 border-t border-slate-100 space-y-3">
-                            <div className="flex items-center justify-between text-[13px] text-slate-500">
+                          <div className="mt-3 space-y-2 border-t border-[#dddbda] pt-2.5">
+                            <div className="flex items-center justify-between text-[11px] text-[#706e6b]">
                               <span>Duration: {item.duration || item.readTime || "5m"}</span>
-                              <span className="font-semibold text-slate-700">Resume learning</span>
+                              <span className="font-semibold text-[#181818]">Resume</span>
                             </div>
                             <button
                               onClick={() => {
@@ -998,7 +1052,7 @@ export default function LearningPage() {
                                   handleArticleClick(item);
                                 }
                               }}
-                              className="w-full text-center inline-flex items-center justify-center py-1.5 rounded-lg text-xs font-bold transition bg-[#2563EB] hover:bg-[#1d4ed8] text-white border-0 cursor-pointer shadow-sm active:scale-95"
+                              className="inline-flex w-full cursor-pointer items-center justify-center rounded-md border-0 bg-[#0176d3] py-1.5 text-center text-xs font-semibold text-white transition hover:bg-[#014486]"
                             >
                               Resume
                             </button>
@@ -1010,31 +1064,31 @@ export default function LearningPage() {
                 </section>
 
                 {/* Recommended Videos (Real YouTube Search Feed) */}
-                <section className="space-y-4">
-                  <div className="flex items-center justify-between">
+                <section className="space-y-2.5 rounded-lg border border-[#dddbda] bg-white p-3.5 shadow-2xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#dddbda] pb-2">
                     <div className="flex items-center gap-2">
-                      <Video className="text-[#2563EB]" size={20} />
-                      <h3 className="text-[20px] font-semibold text-slate-900 tracking-tight">Recommended For You</h3>
+                      <Video className="text-[#0176d3]" size={16} />
+                      <h3 className="text-sm font-bold text-[#032d60]">Recommended For You</h3>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <button onClick={() => scrollVideoRail("left")} className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 cursor-pointer">
+                    <div className="flex items-center gap-1.5">
+                      <button onClick={() => scrollVideoRail("left")} className="cursor-pointer rounded border border-[#dddbda] bg-white p-1 text-[#706e6b] hover:bg-[#f3f3f3]">
                         <ChevronLeft size={14} />
                       </button>
-                      <button onClick={() => scrollVideoRail("right")} className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 cursor-pointer">
+                      <button onClick={() => scrollVideoRail("right")} className="cursor-pointer rounded border border-[#dddbda] bg-white p-1 text-[#706e6b] hover:bg-[#f3f3f3]">
                         <ChevronRight size={14} />
                       </button>
                     </div>
                   </div>
 
-                  <div className="flex gap-2 bg-slate-150 p-1 rounded-xl w-max max-w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                  <div className="flex w-max max-w-full gap-1 overflow-x-auto rounded-md border border-[#dddbda] bg-[#f3f3f3] p-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                     {["All", "Marketing", "Sales", "LinkedIn", "Cold Calling", "Lead Generation", "AI Tools"].map(tab => (
                       <button
                         key={tab}
                         onClick={() => setSelectedVideoTab(tab)}
-                        className={`rounded-lg px-3 py-1 text-xs font-bold transition border-0 cursor-pointer ${
+                        className={`cursor-pointer rounded border-0 px-2.5 py-1 text-[11px] font-semibold transition ${
                           selectedVideoTab === tab
-                            ? "bg-white text-[#2563EB] shadow-xs"
-                            : "text-slate-550 hover:text-slate-800 bg-transparent"
+                            ? "bg-white text-[#0176d3] shadow-2xs"
+                            : "bg-transparent text-[#706e6b] hover:text-[#181818]"
                         }`}
                       >
                         {tab}
@@ -1043,51 +1097,51 @@ export default function LearningPage() {
                   </div>
 
                   {videosLoading ? (
-                    <div className="py-12 text-center text-slate-400">
-                      <RefreshCw className="animate-spin mx-auto text-[#2563EB] mb-2" size={20} />
+                    <div className="py-8 text-center text-[#706e6b]">
+                      <RefreshCw className="mx-auto mb-2 animate-spin text-[#0176d3]" size={18} />
                       <p className="text-xs">Fetching real YouTube recommendations...</p>
                     </div>
                   ) : recommendedVideos.length === 0 ? (
-                    <div className="bg-white border border-slate-100 rounded-[16px] p-6 text-center shadow-[0_2px_8px_rgba(0,0,0,.05)]">
-                      <p className="text-[13px] text-slate-500 italic">No recommended videos available.</p>
+                    <div className="rounded-md border border-dashed border-[#dddbda] bg-[#fafaf9] p-4 text-center">
+                      <p className="text-xs italic text-[#706e6b]">No recommended videos available.</p>
                     </div>
                   ) : (
-                    <div ref={videoRailRef} className="flex gap-4 overflow-x-auto pb-2.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                    <div ref={videoRailRef} className="flex gap-3 overflow-x-auto pb-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                       {recommendedVideos.map((video) => {
                         const isBookmarked = bookmarks.some(b => b.url === video.url);
                         return (
                           <div
                             key={video.id}
                             onClick={() => handlePlayVideo(video)}
-                            className="min-w-[270px] max-w-[270px] bg-white border border-slate-100 rounded-[16px] p-4 shadow-[0_2px_8px_rgba(0,0,0,.05),0_12px_24px_rgba(0,0,0,.08)] hover:-translate-y-0.5 hover:shadow-[0_4px_16px_rgba(0,0,0,0.08),0_16px_32px_rgba(0,0,0,0.12)] transition-all duration-200 ease-out flex flex-col justify-between cursor-pointer"
+                            className="flex min-w-[240px] max-w-[240px] cursor-pointer flex-col justify-between rounded-md border border-[#dddbda] bg-[#fafaf9] p-3 transition hover:border-[#0176d3]/60"
                           >
-                            <div className="relative h-32 w-full bg-slate-100 rounded-xl overflow-hidden mb-3 shrink-0">
+                            <div className="relative mb-2.5 h-28 w-full shrink-0 overflow-hidden rounded border border-[#dddbda] bg-[#f3f3f3]">
                               {/* eslint-disable-next-line @next/next/no-img-element */}
-                              <img src={video.thumbnail || getCardImage(video, "video")} alt="" className="w-full h-full object-cover" />
-                              <div className="absolute inset-0 bg-black/10 flex items-center justify-center">
-                                <PlayCircle size={28} className="text-white" />
+                              <img src={video.thumbnail || getCardImage(video, "video")} alt="" className="h-full w-full object-cover" />
+                              <div className="absolute inset-0 flex items-center justify-center bg-black/15">
+                                <PlayCircle size={24} className="text-white" />
                               </div>
                               <button
                                 onClick={(e) => toggleBookmark(e, video, "video")}
-                                className="absolute top-2 right-2 rounded-lg bg-white/90 p-1.5 text-slate-600 hover:text-amber-505 hover:bg-white transition border-0 cursor-pointer"
+                                className="absolute right-1.5 top-1.5 cursor-pointer rounded border border-[#dddbda] bg-white/95 p-1 text-[#706e6b] transition hover:text-amber-500"
                                 title="Bookmark"
                               >
-                                <Bookmark size={13} className={isBookmarked ? "fill-amber-500 text-amber-500" : ""} />
+                                <Bookmark size={12} className={isBookmarked ? "fill-amber-500 text-amber-500" : ""} />
                               </button>
                             </div>
 
                             <div>
-                              <span className="rounded bg-[#2563EB]/10 px-2 py-0.5 text-[9px] font-bold text-[#2563EB] uppercase tracking-wider">
+                              <span className="rounded bg-[#eef4ff] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-[#0176d3]">
                                 {video.category}
                               </span>
-                              <h4 className="mt-2 text-[13px] font-bold text-slate-900 line-clamp-2 leading-snug">
+                              <h4 className="mt-1.5 line-clamp-2 text-xs font-bold leading-snug text-[#181818]">
                                 {video.title}
                               </h4>
                             </div>
 
-                            <div className="mt-4 pt-3.5 border-t border-slate-100 flex items-center justify-between text-[13px] text-slate-500">
+                            <div className="mt-3 flex items-center justify-between border-t border-[#dddbda] pt-2 text-[11px] text-[#706e6b]">
                               <span>{video.views}</span>
-                              <span className="font-semibold text-[#2563EB]">Start Video</span>
+                              <span className="font-semibold text-[#0176d3]">Start Video</span>
                             </div>
                           </div>
                         );
@@ -1096,51 +1150,51 @@ export default function LearningPage() {
                   )}
                 </section>
 
-                {/* Recommended Articles Section (Dynamic Verified links) */}
-                <section className="space-y-4">
-                  <div className="flex items-center gap-2">
-                    <BookOpen className="text-[#2563EB]" size={20} />
-                    <h3 className="text-[20px] font-semibold text-slate-900 tracking-tight">Recommended Articles</h3>
+                {/* Recommended Articles Section */}
+                <section className="space-y-2.5 rounded-lg border border-[#dddbda] bg-white p-3.5 shadow-2xs">
+                  <div className="flex items-center gap-2 border-b border-[#dddbda] pb-2">
+                    <BookOpen className="text-[#0176d3]" size={16} />
+                    <h3 className="text-sm font-bold text-[#032d60]">Recommended Articles</h3>
                   </div>
 
                   {articlesLoading ? (
-                    <div className="py-12 text-center text-slate-400">
-                      <RefreshCw className="animate-spin mx-auto text-[#2563EB] mb-2" size={20} />
+                    <div className="py-8 text-center text-[#706e6b]">
+                      <RefreshCw className="mx-auto mb-2 animate-spin text-[#0176d3]" size={18} />
                       <p className="text-xs">Verifying and loading B2B article pools...</p>
                     </div>
                   ) : recommendedArticles.length === 0 ? (
-                    <div className="bg-white border border-slate-100 rounded-[16px] p-6 text-center shadow-[0_2px_8px_rgba(0,0,0,.05)]">
-                      <p className="text-[13px] text-slate-550 italic">No verified learning resources available.</p>
+                    <div className="rounded-md border border-dashed border-[#dddbda] bg-[#fafaf9] p-4 text-center">
+                      <p className="text-xs italic text-[#706e6b]">No verified learning resources available.</p>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
                       {recommendedArticles.slice(0, 10).map((art) => {
                         const isBookmarked = bookmarks.some(b => b.url === art.url);
                         return (
                           <div
                             key={art.id}
                             onClick={() => handleArticleClick(art)}
-                            className="bg-white border border-slate-100 rounded-[16px] p-4 shadow-[0_2px_8px_rgba(0,0,0,.05),0_12px_24px_rgba(0,0,0,.08)] hover:-translate-y-0.5 hover:shadow-[0_4px_16px_rgba(0,0,0,0.08),0_16px_32px_rgba(0,0,0,0.12)] transition-all duration-200 ease-out flex flex-col justify-between cursor-pointer relative"
+                            className="relative flex cursor-pointer flex-col justify-between rounded-md border border-[#dddbda] bg-[#fafaf9] p-3 transition hover:border-[#0176d3]/60"
                           >
                             <button
                               onClick={(e) => toggleBookmark(e, art, "article")}
-                              className="absolute top-4 right-4 rounded-lg bg-slate-50 p-1.5 text-slate-500 hover:text-amber-500 hover:bg-slate-100 transition border-0 cursor-pointer"
+                              className="absolute right-2.5 top-2.5 cursor-pointer rounded border border-[#dddbda] bg-white p-1 text-[#706e6b] transition hover:text-amber-500"
                             >
-                              <Bookmark size={13} className={isBookmarked ? "fill-amber-500 text-amber-500" : ""} />
+                              <Bookmark size={12} className={isBookmarked ? "fill-amber-500 text-amber-500" : ""} />
                             </button>
 
                             <div>
-                              <span className="rounded bg-[#4F46E5]/10 px-2 py-0.5 text-[9px] font-bold text-[#4F46E5] uppercase tracking-wider">
+                              <span className="rounded bg-[#eef4ff] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-[#0176d3]">
                                 {art.category}
                               </span>
-                              <h4 className="mt-2 text-[14px] font-bold text-slate-900 leading-snug pr-6">{art.title}</h4>
-                              <p className="mt-1.5 text-[13px] text-slate-500 line-clamp-2">{art.takeaway}</p>
+                              <h4 className="mt-1.5 pr-6 text-xs font-bold leading-snug text-[#181818]">{art.title}</h4>
+                              <p className="mt-1 line-clamp-2 text-[11px] text-[#706e6b]">{art.takeaway}</p>
                             </div>
 
-                            <div className="mt-4 pt-3.5 border-t border-slate-100 flex items-center justify-between text-[13px] text-slate-500">
+                            <div className="mt-2.5 flex items-center justify-between border-t border-[#dddbda] pt-2 text-[11px] text-[#706e6b]">
                               <span>{art.readTime}</span>
-                              <span className="font-semibold text-[#2563EB] inline-flex items-center gap-1">
-                                Open Article <ExternalLink size={12} />
+                              <span className="inline-flex items-center gap-1 font-semibold text-[#0176d3]">
+                                Open Article <ExternalLink size={11} />
                               </span>
                             </div>
                           </div>
@@ -1150,36 +1204,36 @@ export default function LearningPage() {
                   )}
                 </section>
 
-                {/* Trending This Week Section (Aggregated from real database records) */}
-                <section className="space-y-4">
-                  <div className="flex items-center gap-2">
-                    <TrendingUp className="text-[#2563EB]" size={20} />
-                    <h3 className="text-[20px] font-semibold text-slate-900 tracking-tight">Trending This Week</h3>
+                {/* Trending This Week Section */}
+                <section className="space-y-2.5 rounded-lg border border-[#dddbda] bg-white p-3.5 shadow-2xs">
+                  <div className="flex items-center gap-2 border-b border-[#dddbda] pb-2">
+                    <TrendingUp className="text-[#0176d3]" size={16} />
+                    <h3 className="text-sm font-bold text-[#032d60]">Trending This Week</h3>
                   </div>
 
                   {allUsersCount <= 1 ? (
-                    <div className="bg-white border border-slate-100 rounded-[16px] p-6 text-center shadow-[0_2px_8px_rgba(0,0,0,.05)]">
-                      <p className="text-[13px] text-slate-500 italic">Not enough data to calculate trending content. Waiting for team activity.</p>
+                    <div className="rounded-md border border-dashed border-[#dddbda] bg-[#fafaf9] p-4 text-center">
+                      <p className="text-xs italic text-[#706e6b]">Not enough data to calculate trending content. Waiting for team activity.</p>
                     </div>
                   ) : trendingList.length === 0 ? (
-                    <div className="bg-white border border-slate-100 rounded-[16px] p-6 text-center shadow-[0_2px_8px_rgba(0,0,0,.05)]">
-                      <p className="text-[13px] text-slate-500 italic">No recommendations available.</p>
+                    <div className="rounded-md border border-dashed border-[#dddbda] bg-[#fafaf9] p-4 text-center">
+                      <p className="text-xs italic text-[#706e6b]">No recommendations available.</p>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
                       {trendingList.map((item) => (
                         <div
                           key={item.id}
-                          className="bg-white border border-slate-100 rounded-[16px] p-4 shadow-[0_2px_8px_rgba(0,0,0,.05)] flex flex-col justify-between"
+                          className="flex flex-col justify-between rounded-md border border-[#dddbda] bg-[#fafaf9] p-3"
                         >
                           <div>
-                            <span className="rounded bg-[#4F46E5]/10 px-2 py-0.5 text-[9px] font-bold text-[#4F46E5] uppercase tracking-wider">
+                            <span className="rounded bg-[#eef4ff] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-[#0176d3]">
                               [{item.category}]
                             </span>
-                            <h4 className="mt-2 text-[14px] font-bold text-slate-900 leading-snug">{item.title}</h4>
+                            <h4 className="mt-1.5 text-xs font-bold leading-snug text-[#181818]">{item.title}</h4>
                           </div>
 
-                          <div className="mt-4 pt-3.5 border-t border-slate-100 flex items-center justify-between text-[13px] text-slate-500 font-semibold">
+                          <div className="mt-2.5 flex items-center justify-between border-t border-[#dddbda] pt-2 text-[11px] font-semibold text-[#706e6b]">
                             <span>{item.views}</span>
                           </div>
                         </div>
@@ -1191,26 +1245,26 @@ export default function LearningPage() {
               </div>
 
               {/* Right Sidebar */}
-              <div className="lg:col-span-4 space-y-6">
+              <div className="space-y-3 lg:col-span-4">
                 
                 {/* AI Learning Assistant Card */}
-                <section className="bg-gradient-to-br from-[#2563EB] to-[#4F46E5] text-white rounded-[16px] p-5 shadow-[0_2px_8px_rgba(0,0,0,.05)] relative overflow-hidden">
-                  <div className="flex items-center gap-2 mb-3">
-                    <Sparkles size={18} className="text-amber-300 animate-pulse" />
-                    <h4 className="text-[14px] font-bold uppercase tracking-wider">AI Learning Assistant</h4>
+                <section className="relative overflow-hidden rounded-lg border border-[#0176d3] bg-[#032d60] p-4 text-white shadow-2xs">
+                  <div className="mb-2 flex items-center gap-2">
+                    <Sparkles size={15} className="text-amber-300" />
+                    <h4 className="text-xs font-bold uppercase tracking-wider">AI Learning Assistant</h4>
                   </div>
                   
-                  <p className="text-[20px] font-semibold leading-snug">
+                  <p className="text-sm font-semibold leading-snug">
                     &ldquo;Ask me anything about Sales, Marketing or AI&rdquo;
                   </p>
                   
-                  <div className="mt-5">
+                  <div className="mt-3">
                     <button
                       onClick={() => {
                         setActiveTab("chat");
                         if (threads.length === 0) createNewThread();
                       }}
-                      className="w-full text-center inline-flex items-center justify-center py-2 rounded-xl text-xs font-bold transition bg-white hover:bg-slate-50 text-[#2563EB] border-0 cursor-pointer shadow-md active:scale-95"
+                      className="inline-flex w-full cursor-pointer items-center justify-center rounded-md border-0 bg-[#0176d3] py-1.5 text-center text-xs font-bold text-white transition hover:bg-[#0176d3]/90"
                     >
                       Launch Assistant Chat
                     </button>
@@ -1218,63 +1272,63 @@ export default function LearningPage() {
                 </section>
 
                 {/* Daily Goals Panel */}
-                <section className="bg-white border border-slate-100 rounded-[16px] p-4 shadow-[0_2px_8px_rgba(0,0,0,.05)]">
-                  <div className="mb-4 flex items-center gap-2">
-                    <Flame className="text-[#F59E0B] fill-[#F59E0B]" size={16} />
-                    <h3 className="text-[14px] font-bold text-slate-900">Daily Goal Tracker</h3>
+                <section className="rounded-lg border border-[#dddbda] bg-white p-3.5 shadow-2xs">
+                  <div className="mb-3 flex items-center gap-2 border-b border-[#dddbda] pb-2">
+                    <Flame className="fill-[#F59E0B] text-[#F59E0B]" size={15} />
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-[#032d60]">Daily Goal Tracker</h3>
                   </div>
 
-                  <div className="space-y-3.5">
+                  <div className="space-y-2.5">
                     <div>
-                      <div className="flex items-center justify-between text-xs font-semibold mb-1 text-slate-500">
+                      <div className="mb-1 flex items-center justify-between text-xs font-semibold text-[#706e6b]">
                         <span>Time Spent (30 min target)</span>
-                        <span>{todayMinutes}m / 30m</span>
+                        <span className="text-[#181818]">{todayMinutes}m / 30m</span>
                       </div>
-                      <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
-                        <div style={{ width: `${timeProgress}%` }} className="h-full bg-[#F59E0B] rounded-full" />
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#e5e5e5]">
+                        <div style={{ width: `${timeProgress}%` }} className="h-full rounded-full bg-[#F59E0B]" />
                       </div>
                     </div>
 
                     <div>
-                      <div className="flex items-center justify-between text-xs font-semibold mb-1 text-slate-500">
+                      <div className="mb-1 flex items-center justify-between text-xs font-semibold text-[#706e6b]">
                         <span>Articles (3 target)</span>
-                        <span>{todayArticlesCount} / 3 read</span>
+                        <span className="text-[#181818]">{todayArticlesCount} / 3 read</span>
                       </div>
-                      <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
-                        <div style={{ width: `${articlesProgress}%` }} className="h-full bg-indigo-500 rounded-full" />
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#e5e5e5]">
+                        <div style={{ width: `${articlesProgress}%` }} className="h-full rounded-full bg-[#032d60]" />
                       </div>
                     </div>
 
                     <div>
-                      <div className="flex items-center justify-between text-xs font-semibold mb-1 text-slate-500">
+                      <div className="mb-1 flex items-center justify-between text-xs font-semibold text-[#706e6b]">
                         <span>Videos (1 target)</span>
-                        <span>{todayVideosCount} / 1 video</span>
+                        <span className="text-[#181818]">{todayVideosCount} / 1 video</span>
                       </div>
-                      <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
-                        <div style={{ width: `${videosProgress}%` }} className="h-full bg-blue-500 rounded-full" />
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#e5e5e5]">
+                        <div style={{ width: `${videosProgress}%` }} className="h-full rounded-full bg-[#0176d3]" />
                       </div>
                     </div>
                   </div>
                 </section>
 
                 {/* Recent Activity Log list */}
-                <section className="bg-white border border-slate-100 rounded-[16px] p-4 shadow-[0_2px_8px_rgba(0,0,0,.05)]">
-                  <div className="mb-4 flex items-center gap-2">
-                    <Clock className="text-[#2563EB]" size={16} />
-                    <h3 className="text-[14px] font-bold text-slate-900">Recent Activity</h3>
+                <section className="rounded-lg border border-[#dddbda] bg-white p-3.5 shadow-2xs">
+                  <div className="mb-2.5 flex items-center gap-2 border-b border-[#dddbda] pb-2">
+                    <Clock className="text-[#0176d3]" size={15} />
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-[#032d60]">Recent Activity</h3>
                   </div>
 
                   {userLogs.length === 0 ? (
-                    <p className="text-xs text-slate-400 italic text-center py-2">No activity recorded.</p>
+                    <p className="py-2 text-center text-xs italic text-[#706e6b]">No activity recorded.</p>
                   ) : (
-                    <div className="space-y-3">
+                    <div className="space-y-2">
                       {userLogs.slice(0, 4).map((activity, idx) => (
-                        <div key={idx} className="flex items-start gap-2.5 text-[13px] text-slate-600 border-l-2 border-slate-200 pl-3 py-0.5">
-                          <div className="flex-1 min-w-0">
-                            <p className="font-medium text-slate-800 line-clamp-1">
+                        <div key={idx} className="flex items-start gap-2 border-l-2 border-[#0176d3]/40 py-0.5 pl-2.5 text-xs text-[#706e6b]">
+                          <div className="min-w-0 flex-1">
+                            <p className="line-clamp-1 font-medium text-[#181818]">
                               {activity.action_name || activity.event_type} {activity.details ? ` - ${activity.details}` : ""}
                             </p>
-                            <span className="text-[10px] text-slate-400 font-semibold">
+                            <span className="text-[10px] font-semibold text-[#706e6b]">
                               {new Date(activity.created_at).toLocaleString()}
                             </span>
                           </div>
@@ -1285,31 +1339,31 @@ export default function LearningPage() {
                 </section>
 
                 {/* Saved Bookmarks */}
-                <section className="bg-white border border-slate-100 rounded-[16px] p-4 shadow-[0_2px_8px_rgba(0,0,0,.05)]">
-                  <div className="mb-4 flex items-center gap-2">
-                    <Bookmark className="text-[#2563EB]" size={16} />
-                    <h3 className="text-[14px] font-bold text-slate-900">Saved Bookmarks</h3>
+                <section className="rounded-lg border border-[#dddbda] bg-white p-3.5 shadow-2xs">
+                  <div className="mb-2.5 flex items-center gap-2 border-b border-[#dddbda] pb-2">
+                    <Bookmark className="text-[#0176d3]" size={15} />
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-[#032d60]">Saved Bookmarks</h3>
                   </div>
 
                   {bookmarks.length === 0 ? (
-                    <p className="text-[13px] text-slate-400 italic text-center py-2">No bookmarks saved yet</p>
+                    <p className="py-2 text-center text-xs italic text-[#706e6b]">No bookmarks saved yet</p>
                   ) : (
-                    <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                    <div className="max-h-52 space-y-1.5 overflow-y-auto pr-1">
                       {bookmarks.map((bm) => (
                         <div
                           key={bm.url}
                           onClick={() => bm.type === "video" ? handlePlayVideo(bm) : handleArticleClick(bm)}
-                          className="p-2.5 rounded-lg border border-slate-100 bg-slate-50 hover:bg-slate-100/85 transition flex items-center justify-between gap-2 cursor-pointer"
+                          className="flex cursor-pointer items-center justify-between gap-2 rounded-md border border-[#dddbda] bg-[#fafaf9] p-2 transition hover:bg-[#f3f3f3]"
                         >
                           <div className="min-w-0 flex-1">
-                            <span className="text-[9px] font-bold uppercase tracking-wider text-[#2563EB] bg-[#2563EB]/10 px-1.5 py-0.5 rounded">
+                            <span className="rounded bg-[#eef4ff] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-[#0176d3]">
                               {bm.type}
                             </span>
-                            <h4 className="mt-1 text-[13px] font-bold text-slate-900 truncate">{bm.title}</h4>
+                            <h4 className="mt-1 truncate text-xs font-semibold text-[#181818]">{bm.title}</h4>
                           </div>
                           <button
                             onClick={(e) => toggleBookmark(e, bm, bm.type)}
-                            className="text-slate-400 hover:text-red-500 p-0.5 shrink-0 bg-transparent border-0 cursor-pointer"
+                            className="shrink-0 cursor-pointer border-0 bg-transparent p-0.5 text-[#706e6b] hover:text-[#c23934]"
                           >
                             <X size={12} />
                           </button>
@@ -1325,40 +1379,40 @@ export default function LearningPage() {
 
           {/* TAB 2: My Progress */}
           {activeTab === "dashboard" && (
-            <div className="space-y-6 animate-fadeIn">
+            <div className="space-y-3">
               
               {/* Level Progress */}
-              <section className="bg-white border border-slate-100 rounded-[16px] p-6 shadow-[0_2px_8px_rgba(0,0,0,.05)]">
-                <div className="flex flex-wrap items-center justify-between gap-4">
+              <section className="rounded-lg border border-[#dddbda] bg-white p-4 shadow-2xs">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-3">
-                    <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-amber-400 to-[#F59E0B] flex items-center justify-center text-2xl shadow-sm">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-md bg-amber-100 text-xl">
                       ⚡
                     </div>
                     <div>
-                      <h3 className="text-[20px] font-semibold text-slate-900 leading-tight">
+                      <h3 className="text-base font-bold text-[#032d60]">
                         Level {levelInfo.level}: {levelInfo.title}
                       </h3>
-                      <p className="text-[13px] text-slate-500 mt-0.5">Claim certifications and unlock badges by earning XP.</p>
+                      <p className="text-xs text-[#706e6b]">Claim certifications and unlock badges by earning XP.</p>
                     </div>
                   </div>
                   <div className="text-right">
-                    <span className="text-[24px] font-bold text-slate-900">{dbStats.xp} XP</span>
-                    <span className="text-[13px] text-slate-500 block">Next Level Threshold: {levelInfo.nextThreshold} XP</span>
+                    <span className="text-xl font-bold text-[#0176d3]">{dbStats.xp} XP</span>
+                    <span className="block text-[11px] text-[#706e6b]">Next Level: {levelInfo.nextThreshold} XP</span>
                   </div>
                 </div>
                 
-                <div className="mt-4">
-                  <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden">
+                <div className="mt-3">
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-[#e5e5e5]">
                     <div
                       style={{ width: `${levelInfo.progress}%` }}
-                      className="h-full bg-gradient-to-r from-[#2563EB] via-[#4F46E5] to-indigo-600 rounded-full"
+                      className="h-full rounded-full bg-[#0176d3]"
                     />
                   </div>
                 </div>
               </section>
 
               {/* Stats Grid */}
-              <section className="grid grid-cols-2 md:grid-cols-5 gap-4">
+              <section className="grid grid-cols-2 gap-3 md:grid-cols-5">
                 {[
                   { label: "Learning Streak", value: `${dbStats.streakDays} Days`, icon: "🔥" },
                   { label: "Total Minutes", value: `${dbStats.totalMinutes} Mins`, icon: "⏰" },
@@ -1366,46 +1420,46 @@ export default function LearningPage() {
                   { label: "Articles Opened", value: dbStats.totalArticles, icon: "📄" },
                   { label: "Goal Progress", value: `${averageCompletion}%`, icon: "🏆" }
                 ].map((stat, idx) => (
-                  <div key={idx} className="bg-white border border-slate-100 rounded-[16px] p-4 text-center shadow-[0_2px_8px_rgba(0,0,0,.05)]">
-                    <span className="text-[13px] font-semibold text-slate-500 block">{stat.label}</span>
-                    <div className="mt-2 flex items-center justify-center gap-1.5">
-                      <span className="text-xl">{stat.icon}</span>
-                      <span className="text-[24px] font-bold text-slate-900">{stat.value}</span>
+                  <div key={idx} className="rounded-lg border border-[#dddbda] bg-white p-3 text-center shadow-2xs">
+                    <span className="block text-[11px] font-bold uppercase tracking-wider text-[#706e6b]">{stat.label}</span>
+                    <div className="mt-1.5 flex items-center justify-center gap-1.5">
+                      <span className="text-base">{stat.icon}</span>
+                      <span className="text-lg font-bold text-[#032d60]">{stat.value}</span>
                     </div>
                   </div>
                 ))}
               </section>
 
               {/* Badges locker */}
-              <section className="bg-white border border-slate-100 rounded-[16px] p-5 shadow-[0_2px_8px_rgba(0,0,0,.05)]">
-                <div className="mb-4">
-                  <h3 className="text-[20px] font-semibold text-slate-900 tracking-tight">
+              <section className="rounded-lg border border-[#dddbda] bg-white p-4 shadow-2xs">
+                <div className="mb-3 border-b border-[#dddbda] pb-2">
+                  <h3 className="text-sm font-bold text-[#032d60]">
                     Gamification Badges ({unlockedBadgesCount}/5 Unlocked)
                   </h3>
-                  <p className="text-[13px] text-slate-500 mt-0.5">Earn XP and unlock specific B2B marketing badges.</p>
+                  <p className="text-xs text-[#706e6b]">Earn XP and unlock specific B2B marketing badges.</p>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-4">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
                   {badgesList.map((badge) => (
                     <div
                       key={badge.key}
-                      className={`p-4 rounded-xl border text-center transition flex flex-col items-center justify-center gap-2 ${
+                      className={`flex flex-col items-center justify-center gap-1.5 rounded-md border p-3 text-center transition ${
                         badge.unlocked
-                          ? "border-amber-300 bg-amber-50/20 shadow-sm"
-                          : "border-slate-100 bg-slate-50 opacity-40 grayscale"
+                          ? "border-amber-300 bg-amber-50/30"
+                          : "border-[#dddbda] bg-[#fafaf9] opacity-50 grayscale"
                       }`}
                     >
-                      <span className="text-3xl">{badge.icon}</span>
+                      <span className="text-2xl">{badge.icon}</span>
                       <div>
-                        <h4 className="text-[13px] font-bold text-slate-900 leading-snug">{badge.title}</h4>
-                        <p className="text-[11px] text-slate-500 mt-1 max-w-[120px] leading-normal">{badge.description}</p>
+                        <h4 className="text-xs font-bold leading-snug text-[#181818]">{badge.title}</h4>
+                        <p className="mt-0.5 max-w-[130px] text-[10px] leading-snug text-[#706e6b]">{badge.description}</p>
                       </div>
                       {badge.unlocked ? (
-                        <span className="rounded bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-[#F59E0B] uppercase tracking-wider">
+                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-800">
                           Unlocked
                         </span>
                       ) : (
-                        <span className="rounded bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                        <span className="rounded bg-[#e5e5e5] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-[#706e6b]">
                           Locked
                         </span>
                       )}
@@ -1415,41 +1469,41 @@ export default function LearningPage() {
               </section>
 
               {/* Certifications Locker */}
-              <section className="bg-white border border-slate-100 rounded-[16px] p-5 shadow-[0_2px_8px_rgba(0,0,0,.05)]">
-                <div className="mb-4">
-                  <h3 className="text-[20px] font-semibold text-slate-900 tracking-tight">Curriculum Certifications</h3>
-                  <p className="text-[13px] text-slate-500 mt-0.5">Syllabus completions that unlock downloadable certifications.</p>
+              <section className="rounded-lg border border-[#dddbda] bg-white p-4 shadow-2xs">
+                <div className="mb-3 border-b border-[#dddbda] pb-2">
+                  <h3 className="text-sm font-bold text-[#032d60]">Curriculum Certifications</h3>
+                  <p className="text-xs text-[#706e6b]">Syllabus completions that unlock downloadable certifications.</p>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
                   {certificationsList.map((cert) => (
                     <div
                       key={cert.id}
-                      className={`p-4 rounded-xl border flex flex-col justify-between gap-4 ${
+                      className={`flex flex-col justify-between gap-3 rounded-md border p-3.5 ${
                         cert.unlocked
-                          ? "border-indigo-200 bg-indigo-50/10"
-                          : "border-slate-150 bg-slate-50/50"
+                          ? "border-[#0176d3]/40 bg-[#eef4ff]/40"
+                          : "border-[#dddbda] bg-[#fafaf9]"
                       }`}
                     >
                       <div>
-                        <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                        <span className="block text-[10px] font-bold uppercase tracking-wider text-[#706e6b]">
                           {cert.unlocked ? "✅ Completed" : "⏳ In Progress"}
                         </span>
-                        <h4 className="text-[14px] font-bold text-slate-900 leading-snug mt-1">{cert.title}</h4>
-                        <p className="text-[13px] text-slate-500 leading-normal mt-1.5">{cert.description}</p>
+                        <h4 className="mt-1 text-xs font-bold leading-snug text-[#181818]">{cert.title}</h4>
+                        <p className="mt-1 text-[11px] leading-snug text-[#706e6b]">{cert.description}</p>
                       </div>
 
-                      <div className="space-y-3">
+                      <div className="space-y-2">
                         <div>
-                          <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 mb-1">
+                          <div className="mb-1 flex items-center justify-between text-[11px] font-semibold text-[#706e6b]">
                             <span>Target: {cert.criteria}</span>
                             <span>{cert.progress}%</span>
                           </div>
-                          <div className="h-1.5 w-full bg-slate-200 rounded-full overflow-hidden">
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#e5e5e5]">
                             <div
                               style={{ width: `${cert.progress}%` }}
                               className={`h-full rounded-full ${
-                                cert.unlocked ? "bg-[#4F46E5]" : "bg-slate-400"
+                                cert.unlocked ? "bg-[#0176d3]" : "bg-[#706e6b]"
                               }`}
                             />
                           </div>
@@ -1459,7 +1513,7 @@ export default function LearningPage() {
                           type="button"
                           disabled={!cert.unlocked}
                           onClick={() => setClaimedCert(cert)}
-                          className="w-full text-center inline-flex items-center justify-center py-1.5 rounded-lg text-xs font-bold transition border-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed bg-[#4F46E5] hover:bg-indigo-700 text-white shadow-sm"
+                          className="inline-flex w-full cursor-pointer items-center justify-center rounded-md border-0 bg-[#0176d3] py-1.5 text-center text-xs font-bold text-white transition hover:bg-[#014486] disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           {cert.unlocked ? "Claim Certificate" : "Locked"}
                         </button>
@@ -1470,94 +1524,94 @@ export default function LearningPage() {
               </section>
 
               {/* Chat Session stats */}
-              <section className="bg-white border border-slate-100 rounded-[16px] p-5 shadow-[0_2px_8px_rgba(0,0,0,.05)]">
-                <div className="mb-4">
-                  <h3 className="text-[14px] font-bold text-slate-900 flex items-center gap-1.5">
-                    <Sparkles className="text-[#2563EB]" size={15} />
+              <section className="rounded-lg border border-[#dddbda] bg-white p-4 shadow-2xs">
+                <div className="mb-3 border-b border-[#dddbda] pb-2">
+                  <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#032d60]">
+                    <Sparkles className="text-[#0176d3]" size={15} />
                     AI Assistant Usage Analytics
                   </h3>
-                  <p className="text-[13px] text-slate-500 mt-0.5">Real-time statistics calculated from chat logs.</p>
+                  <p className="text-xs text-[#706e6b]">Real-time statistics calculated from chat logs.</p>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div className="p-4 rounded-xl border border-slate-100 bg-slate-50/50">
-                    <span className="text-xs text-slate-550 block font-semibold">Total Conversations</span>
-                    <span className="text-xl font-bold text-slate-900 mt-1 block">{chatUsageStats.totalChats}</span>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="rounded-md border border-[#dddbda] bg-[#fafaf9] p-3">
+                    <span className="block text-[11px] font-bold uppercase tracking-wider text-[#706e6b]">Total Conversations</span>
+                    <span className="mt-1 block text-lg font-bold text-[#032d60]">{chatUsageStats.totalChats}</span>
                   </div>
-                  <div className="p-4 rounded-xl border border-slate-100 bg-slate-50/50">
-                    <span className="text-xs text-slate-550 block font-semibold">Questions Asked</span>
-                    <span className="text-xl font-bold text-slate-900 mt-1 block">{chatUsageStats.totalQuestions}</span>
+                  <div className="rounded-md border border-[#dddbda] bg-[#fafaf9] p-3">
+                    <span className="block text-[11px] font-bold uppercase tracking-wider text-[#706e6b]">Questions Asked</span>
+                    <span className="mt-1 block text-lg font-bold text-[#0176d3]">{chatUsageStats.totalQuestions}</span>
                   </div>
-                  <div className="p-4 rounded-xl border border-slate-100 bg-slate-50/50">
-                    <span className="text-xs text-slate-550 block font-semibold">Last Query Date</span>
-                    <span className="text-sm font-semibold text-slate-800 mt-1.5 block">{chatUsageStats.lastChatDate}</span>
+                  <div className="rounded-md border border-[#dddbda] bg-[#fafaf9] p-3">
+                    <span className="block text-[11px] font-bold uppercase tracking-wider text-[#706e6b]">Last Query Date</span>
+                    <span className="mt-1 block text-xs font-semibold text-[#181818]">{chatUsageStats.lastChatDate}</span>
                   </div>
                 </div>
               </section>
 
               {/* Reports charts */}
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
                 
                 {/* Weekly Report */}
-                <section className="md:col-span-7 bg-white border border-slate-100 rounded-[16px] p-5 shadow-[0_2px_8px_rgba(0,0,0,.05)] flex flex-col justify-between">
+                <section className="flex flex-col justify-between rounded-lg border border-[#dddbda] bg-white p-4 shadow-2xs md:col-span-7">
                   <div>
-                    <h3 className="text-[14px] font-bold text-slate-900 flex items-center gap-1.5">
-                      <Clock className="text-[#2563EB]" size={15} />
+                    <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#032d60]">
+                      <Clock className="text-[#0176d3]" size={15} />
                       Weekly Progress Report
                     </h3>
-                    <p className="text-[13px] text-slate-500 mt-0.5">Minutes logged per day over the last 7 calendar days.</p>
+                    <p className="text-xs text-[#706e6b]">Minutes logged per day over the last 7 calendar days.</p>
                   </div>
 
-                  <div className="mt-8 h-48 flex items-end justify-between px-2.5 border-b border-slate-200 pb-2">
+                  <div className="mt-5 flex h-44 items-end justify-between border-b border-[#dddbda] px-2 pb-2">
                     {weeklyData.map((day, idx) => {
                       const heightPercent = Math.min(100, Math.round((day.minutes / 60) * 100));
                       return (
-                        <div key={idx} className="flex flex-col items-center flex-1 group relative">
-                          <div className="absolute bottom-full mb-2 bg-slate-900 border border-slate-800 rounded-lg p-2 text-[10px] opacity-0 group-hover:opacity-100 transition duration-150 pointer-events-none z-10 w-28 text-center text-white shadow-xl">
+                        <div key={idx} className="group relative flex flex-1 flex-col items-center">
+                          <div className="pointer-events-none absolute bottom-full z-10 mb-2 w-24 rounded border border-[#dddbda] bg-[#032d60] p-1.5 text-center text-[10px] text-white opacity-0 shadow-md transition duration-150 group-hover:opacity-100">
                             <p className="font-bold">{day.dateLabel}</p>
-                            <p className="mt-0.5 text-blue-400">{day.minutes} mins spent</p>
+                            <p className="text-blue-200">{day.minutes} mins</p>
                           </div>
 
-                          <div className="w-6 sm:w-8 bg-slate-100 rounded-t-md overflow-hidden h-36 flex items-end">
+                          <div className="flex h-32 w-6 items-end overflow-hidden rounded-t bg-[#f3f3f3] sm:w-8">
                             <div
                               style={{ height: `${heightPercent}%` }}
-                              className="w-full bg-gradient-to-t from-[#2563EB] to-[#4F46E5] rounded-t-md transition-all duration-500"
+                              className="w-full rounded-t bg-[#0176d3] transition-all duration-500"
                             />
                           </div>
-                          <span className="text-[11px] text-slate-500 font-semibold mt-2">{day.label}</span>
+                          <span className="mt-1.5 text-[11px] font-semibold text-[#706e6b]">{day.label}</span>
                         </div>
                       );
                     })}
                   </div>
 
-                  <div className="mt-4 flex items-center justify-between text-[11px] text-slate-550 font-semibold uppercase">
+                  <div className="mt-3 flex items-center justify-between text-[11px] font-semibold uppercase text-[#706e6b]">
                     <span>Base Target: 60 mins</span>
                     <span>Active Streak: {dbStats.streakDays} days</span>
                   </div>
                 </section>
 
                 {/* Monthly Report */}
-                <section className="md:col-span-5 bg-white border border-slate-100 rounded-[16px] p-5 shadow-[0_2px_8px_rgba(0,0,0,.05)] flex flex-col justify-between">
+                <section className="flex flex-col justify-between rounded-lg border border-[#dddbda] bg-white p-4 shadow-2xs md:col-span-5">
                   <div>
-                    <h3 className="text-[14px] font-bold text-slate-900 flex items-center gap-1.5">
-                      <TrendingUp className="text-[#4F46E5]" size={15} />
+                    <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#032d60]">
+                      <TrendingUp className="text-[#0176d3]" size={15} />
                       Monthly Performance
                     </h3>
-                    <p className="text-[13px] text-slate-500 mt-0.5">Summed learning minutes mapped across 4-week blocks.</p>
+                    <p className="text-xs text-[#706e6b]">Summed learning minutes mapped across 4-week blocks.</p>
                   </div>
 
-                  <div className="mt-6 space-y-4 flex-1 flex flex-col justify-center">
+                  <div className="my-4 flex flex-1 flex-col justify-center space-y-3">
                     {monthlyData.map((week, idx) => {
                       const pct = Math.min(100, Math.round((week.minutes / 300) * 100));
                       return (
                         <div key={idx}>
-                          <div className="flex items-center justify-between text-[13px] font-semibold text-slate-600 mb-1">
+                          <div className="mb-1 flex items-center justify-between text-xs font-semibold text-[#181818]">
                             <span>{week.label}</span>
-                            <span>{week.minutes} min</span>
+                            <span className="text-[#0176d3]">{week.minutes} min</span>
                           </div>
-                          <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden">
+                          <div className="h-2 w-full overflow-hidden rounded-full bg-[#e5e5e5]">
                             <div
                               style={{ width: `${pct}%` }}
-                              className="h-full bg-gradient-to-r from-[#4F46E5] to-[#2563EB] rounded-full"
+                              className="h-full rounded-full bg-[#0176d3]"
                             />
                           </div>
                         </div>
@@ -1565,11 +1619,11 @@ export default function LearningPage() {
                     })}
                   </div>
 
-                  <div className="mt-4 pt-4 border-t border-slate-200 flex justify-between items-center">
-                    <span className="text-[11px] text-slate-500 font-semibold uppercase">Goal: 1200 mins</span>
+                  <div className="flex items-center justify-between border-t border-[#dddbda] pt-3">
+                    <span className="text-[11px] font-semibold uppercase text-[#706e6b]">Goal: 1200 mins</span>
                     <button
                       onClick={resetAllTrackingStats}
-                      className="text-[11px] font-bold text-red-500 hover:text-red-700 uppercase bg-transparent border-0 cursor-pointer"
+                      className="cursor-pointer border-0 bg-transparent text-[11px] font-bold uppercase text-[#c23934] hover:underline"
                     >
                       Reset Progress
                     </button>
@@ -1584,55 +1638,55 @@ export default function LearningPage() {
           {activeTab === "team" && (
             <div>
               {allUsersCount <= 1 ? (
-                <div className="bg-white border border-slate-100 rounded-[16px] p-8 text-center max-w-lg mx-auto shadow-[0_2px_8px_rgba(0,0,0,.05)]">
-                  <Users className="mx-auto text-slate-300 mb-3" size={36} />
-                  <h3 className="text-[14px] font-bold text-slate-800 leading-snug">
+                <div className="rounded-lg border border-[#dddbda] bg-white p-6 text-center shadow-2xs">
+                  <Users className="mx-auto mb-2 text-[#706e6b]" size={32} />
+                  <h3 className="text-sm font-bold text-[#032d60]">
                     Team analytics will become available once additional users join the platform.
                   </h3>
-                  <p className="text-[13px] text-slate-500 mt-1.5">Waiting for team activity.</p>
+                  <p className="mt-1 text-xs text-[#706e6b]">Waiting for team activity.</p>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start animate-fadeIn">
+                <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-12">
                   
                   {/* Leaderboard */}
-                  <section className="lg:col-span-7 bg-white border border-slate-100 rounded-[16px] p-5 shadow-[0_2px_8px_rgba(0,0,0,.05)]">
-                    <div className="mb-4">
-                      <h3 className="text-[20px] font-semibold text-slate-900 tracking-tight">Team Leaderboard</h3>
-                      <p className="text-[13px] text-slate-500 mt-0.5">Real-time ranks based on cumulative XP Points.</p>
+                  <section className="rounded-lg border border-[#dddbda] bg-white p-4 shadow-2xs lg:col-span-7">
+                    <div className="mb-3 border-b border-[#dddbda] pb-2">
+                      <h3 className="text-sm font-bold text-[#032d60]">Team Leaderboard</h3>
+                      <p className="text-xs text-[#706e6b]">Real-time ranks based on cumulative XP Points.</p>
                     </div>
 
-                    <div className="space-y-3">
+                    <div className="space-y-2">
                       {teamMembers.map((member, idx) => {
-                        const rankColor = idx === 0 ? "text-amber-500" : idx === 1 ? "text-slate-400" : idx === 2 ? "text-amber-700" : "text-slate-500";
+                        const rankColor = idx === 0 ? "text-amber-500" : idx === 1 ? "text-[#706e6b]" : idx === 2 ? "text-amber-700" : "text-[#706e6b]";
                         return (
                           <div
                             key={member.name}
-                            className={`p-3 rounded-xl border flex items-center justify-between gap-4 transition ${
+                            className={`flex items-center justify-between gap-3 rounded-md border px-3 py-2 transition ${
                               member.isUser
-                                ? "border-[#2563EB]/50 bg-blue-50/30"
-                                : "border-slate-100 bg-slate-50/50 hover:bg-slate-100/50"
+                                ? "border-[#0176d3]/50 bg-[#eef4ff]/60"
+                                : "border-[#dddbda] bg-[#fafaf9] hover:bg-[#f3f3f3]"
                             }`}
                           >
-                            <div className="flex items-center gap-3 min-w-0">
-                              <span className={`w-5 font-black text-sm text-center shrink-0 ${rankColor}`}>
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <span className={`w-5 shrink-0 text-center text-xs font-black ${rankColor}`}>
                                 {idx + 1}
                               </span>
-                              <div className={`h-8 w-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
-                                member.isUser ? "bg-[#2563EB] text-white" : "bg-slate-200 text-slate-700"
+                              <div className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                                member.isUser ? "bg-[#0176d3] text-white" : "bg-[#e5e5e5] text-[#181818]"
                               }`}>
                                 {member.avatar}
                               </div>
                               <div className="min-w-0">
-                                <h4 className="text-[13px] font-bold text-slate-900 truncate">
+                                <h4 className="truncate text-xs font-bold text-[#181818]">
                                   {member.name}
                                 </h4>
-                                <span className="text-[10px] text-slate-400 font-semibold uppercase tracking-wider mt-0.5 block">
+                                <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#706e6b]">
                                   🔥 {member.streak}d streak
                                 </span>
                               </div>
                             </div>
-                            <div className="text-right shrink-0">
-                              <span className="inline-flex rounded-lg bg-white border border-slate-200 px-2.5 py-1 text-xs font-bold text-slate-800 shadow-xs">
+                            <div className="shrink-0 text-right">
+                              <span className="inline-flex rounded border border-[#dddbda] bg-white px-2 py-0.5 text-xs font-bold text-[#032d60]">
                                 {member.xp} XP
                               </span>
                             </div>
@@ -1643,37 +1697,35 @@ export default function LearningPage() {
                   </section>
 
                   {/* Manager Insights Console */}
-                  <section className="lg:col-span-5 bg-white border border-slate-100 rounded-[16px] p-5 shadow-[0_2px_8px_rgba(0,0,0,.05)] space-y-6">
-                    <div>
-                      <h3 className="text-[20px] font-semibold text-slate-900 tracking-tight">Manager View</h3>
-                      <p className="text-[13px] text-slate-500 mt-0.5">Overall analytics tracking for the marketing department.</p>
+                  <section className="space-y-3 rounded-lg border border-[#dddbda] bg-white p-4 shadow-2xs lg:col-span-5">
+                    <div className="border-b border-[#dddbda] pb-2">
+                      <h3 className="text-sm font-bold text-[#032d60]">Manager View</h3>
+                      <p className="text-xs text-[#706e6b]">Overall analytics tracking for the marketing department.</p>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-3">
-                      <div className="rounded-xl border border-slate-100 bg-slate-50/50 p-3 text-center">
-                        <span className="text-[13px] font-semibold text-slate-500 block">Total Active Users</span>
-                        <p className="mt-1 text-[24px] font-bold text-slate-900">{teamMembers.filter(m => m.xp > 0).length}</p>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div className="rounded-md border border-[#dddbda] bg-[#fafaf9] p-2.5 text-center">
+                        <span className="block text-[11px] font-bold uppercase tracking-wider text-[#706e6b]">Active Users</span>
+                        <p className="mt-1 text-xl font-bold text-[#032d60]">{teamMembers.filter(m => m.xp > 0).length}</p>
                       </div>
-                      <div className="rounded-xl border border-slate-100 bg-slate-50/50 p-3 text-center">
-                        <span className="text-[13px] font-semibold text-slate-500 block">Top Learner</span>
-                        <p className="mt-1 text-[16px] font-bold text-amber-500 truncate">{teamMembers[0]?.name || "—"}</p>
+                      <div className="rounded-md border border-[#dddbda] bg-[#fafaf9] p-2.5 text-center">
+                        <span className="block text-[11px] font-bold uppercase tracking-wider text-[#706e6b]">Top Learner</span>
+                        <p className="mt-1 truncate text-sm font-bold text-amber-600">{teamMembers[0]?.name || "—"}</p>
                       </div>
                     </div>
 
-                    <div className="space-y-4 pt-2 border-t border-slate-150">
-                      <div>
-                        <span className="text-[13px] font-semibold text-slate-500 block mb-2">Team Statistics</span>
-                        <div className="space-y-2">
-                          {teamMembers.map((member, idx) => (
-                            <div key={member.name} className="p-3 rounded-xl border border-emerald-100 bg-emerald-50/10 flex items-center justify-between gap-3">
-                              <div className="flex items-center gap-2.5 min-w-0">
-                                <span className="text-xs font-bold text-emerald-600">{idx + 1}</span>
-                                <h4 className="text-xs font-bold text-slate-900 truncate">{member.name}</h4>
-                              </div>
-                              <span className="text-xs font-bold text-emerald-600 shrink-0">{member.xp} XP</span>
+                    <div className="border-t border-[#dddbda] pt-2.5">
+                      <span className="mb-2 block text-[11px] font-bold uppercase tracking-wider text-[#706e6b]">Team Statistics</span>
+                      <div className="space-y-1.5">
+                        {teamMembers.map((member, idx) => (
+                          <div key={member.name} className="flex items-center justify-between gap-2 rounded border border-[#dddbda] bg-[#fafaf9] px-3 py-1.5">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span className="text-xs font-bold text-[#2e844a]">{idx + 1}</span>
+                              <h4 className="truncate text-xs font-semibold text-[#181818]">{member.name}</h4>
                             </div>
-                          ))}
-                        </div>
+                            <span className="shrink-0 text-xs font-bold text-[#2e844a]">{member.xp} XP</span>
+                          </div>
+                        ))}
                       </div>
                     </div>
                   </section>
@@ -1685,14 +1737,14 @@ export default function LearningPage() {
 
           {/* TAB 4: AI Assistant */}
           {activeTab === "chat" && (
-            <div className="flex flex-col md:flex-row rounded-[16px] border border-slate-200 bg-white min-h-[500px] h-[65vh] overflow-hidden shadow-[0_2px_8px_rgba(0,0,0,.05),0_12px_24px_rgba(0,0,0,.08)] animate-fadeIn">
+            <div className="flex h-[68vh] min-h-[480px] flex-col overflow-hidden rounded-lg border border-[#dddbda] bg-white shadow-2xs md:flex-row">
               
               {/* Sidebar Chat list */}
-              <div className="w-full md:w-64 border-b md:border-b-0 md:border-r border-slate-200 bg-slate-50/50 p-4 flex flex-col justify-between shrink-0">
-                <div className="space-y-3 min-h-0 flex-1 flex flex-col">
+              <div className="flex w-full shrink-0 flex-col justify-between border-b border-[#dddbda] bg-[#fafaf9] p-3 md:w-60 md:border-b-0 md:border-r">
+                <div className="flex min-h-0 flex-1 flex-col space-y-2.5">
                   <button
                     onClick={createNewThread}
-                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1d4ed8] py-2 text-xs font-bold text-white transition active:scale-95 shadow border-0 cursor-pointer"
+                    className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border-0 bg-[#0176d3] py-1.5 text-xs font-bold text-white transition hover:bg-[#014486]"
                   >
                     + New Chat
                   </button>
@@ -1703,11 +1755,11 @@ export default function LearningPage() {
                       value={searchChatQuery}
                       onChange={(e) => setSearchChatQuery(e.target.value)}
                       placeholder="Search chats..."
-                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-800 outline-none focus:border-slate-400 placeholder-slate-400"
+                      className="h-8 w-full rounded-md border border-[#dddbda] bg-white px-2.5 text-xs text-[#181818] placeholder-[#706e6b] outline-none focus:border-[#0176d3]"
                     />
                   </div>
 
-                  <div className="flex-1 overflow-y-auto space-y-1.5 pr-1">
+                  <div className="flex-1 space-y-1 overflow-y-auto pr-1">
                     {filteredThreadsList.length === 0 ? (
                       <p className="text-[11px] text-slate-400 italic text-center py-4">No conversations found</p>
                     ) : (
@@ -1777,7 +1829,7 @@ export default function LearningPage() {
                                   setEditingThreadId(thread.id);
                                   setEditingTitle(thread.title);
                                 }}
-                                className="text-slate-400 hover:text-blue-505 p-0.5 bg-transparent border-0 cursor-pointer"
+                                className="cursor-pointer border-0 bg-transparent p-0.5 text-slate-400 hover:text-[#0176d3]"
                               >
                                 <Edit3 size={10} />
                               </button>
@@ -1810,7 +1862,7 @@ export default function LearningPage() {
                     <div className="flex items-center gap-1.5">
                       <button
                         onClick={(e) => togglePinThread(activeThread.id, e)}
-                        className={`rounded-lg border border-slate-200 bg-white p-1.5 hover:text-amber-550 transition cursor-pointer border-0 ${
+                        className={`cursor-pointer rounded-lg border border-[#dddbda] bg-white p-1.5 transition hover:text-amber-500 ${
                           activeThread.pinned ? "text-amber-500" : "text-slate-400"
                         }`}
                       >
@@ -1818,7 +1870,7 @@ export default function LearningPage() {
                       </button>
                       <button
                         onClick={() => exportChat(activeThread)}
-                        className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-400 hover:text-[#2563EB] transition cursor-pointer border-0"
+                        className="cursor-pointer rounded-lg border border-[#dddbda] bg-white p-1.5 text-slate-400 transition hover:text-[#0176d3]"
                         title="Export transcript"
                       >
                         <FileText size={12} />
@@ -1828,13 +1880,13 @@ export default function LearningPage() {
                           setEditingThreadId(activeThread.id);
                           setEditingTitle(activeThread.title);
                         }}
-                        className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-400 hover:text-[#2563EB] transition cursor-pointer border-0"
+                        className="cursor-pointer rounded-lg border border-[#dddbda] bg-white p-1.5 text-slate-400 transition hover:text-[#0176d3]"
                       >
                         <Edit3 size={12} />
                       </button>
                       <button
                         onClick={(e) => deleteThread(activeThread.id, e)}
-                        className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-400 hover:text-red-500 transition cursor-pointer border-0"
+                        className="cursor-pointer rounded-lg border border-[#dddbda] bg-white p-1.5 text-slate-400 transition hover:text-red-500"
                       >
                         <Trash2 size={12} />
                       </button>
@@ -1842,14 +1894,14 @@ export default function LearningPage() {
                   </div>
 
                   {/* Chat Messages scroll area */}
-                  <div className="flex-1 overflow-y-auto p-5 space-y-4 bg-slate-50/20">
+                  <div className="flex-1 space-y-2.5 overflow-y-auto bg-[#fafaf9]/50 p-3">
                     {activeThread.messages.length === 0 ? (
-                      <div className="flex flex-col items-center justify-center text-center h-full max-w-lg mx-auto py-8">
-                        <Sparkles size={36} className="text-[#2563EB] mb-2" />
-                        <h4 className="text-[20px] font-semibold text-slate-900 tracking-tight">How can I help you today?</h4>
-                        <p className="text-[13px] text-slate-500 mt-1">Ask questions, generate email templates, LinkedIn messages, or campaign ideas.</p>
+                      <div className="mx-auto flex h-full max-w-lg flex-col items-center justify-center py-6 text-center">
+                        <Sparkles size={28} className="mb-1.5 text-[#0176d3]" />
+                        <h4 className="text-sm font-bold text-[#032d60]">How can I help you today?</h4>
+                        <p className="mt-0.5 text-xs text-[#706e6b]">Ask questions, generate email templates, LinkedIn messages, or campaign ideas.</p>
                         
-                        <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full">
+                        <div className="mt-4 grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
                           {[
                             "Generate a cold email for real estate.",
                             "Explain B2B lead generation.",
@@ -1861,7 +1913,7 @@ export default function LearningPage() {
                             <button
                               key={promptText}
                               onClick={() => handleSendChatMessage(promptText)}
-                              className="p-3 text-left rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-[11px] text-slate-700 hover:text-slate-900 font-semibold transition leading-relaxed cursor-pointer"
+                              className="cursor-pointer rounded-md border border-[#dddbda] bg-white p-2.5 text-left text-[11px] font-semibold leading-snug text-[#181818] transition hover:border-[#0176d3] hover:bg-[#eef4ff]"
                             >
                               &ldquo;{promptText}&rdquo;
                             </button>
@@ -1872,10 +1924,10 @@ export default function LearningPage() {
                       activeThread.messages.map((msg, index) => (
                         <div
                           key={index}
-                          className={`flex flex-col max-w-[85%] rounded-2xl px-4 py-2.5 text-xs shadow-xs leading-relaxed ${
+                          className={`group relative flex max-w-[85%] flex-col rounded-2xl px-4 py-2.5 text-xs leading-relaxed shadow-xs ${
                             msg.role === "user"
-                              ? "bg-[#2563EB] text-white self-end ml-auto rounded-tr-none"
-                              : "bg-slate-100 text-slate-800 mr-auto rounded-tl-none border border-slate-150 relative group"
+                              ? "ml-auto self-end rounded-tr-none bg-[#0176d3] text-white"
+                              : "mr-auto rounded-tl-none border border-[#dddbda] bg-slate-100 text-slate-800"
                           }`}
                         >
                           <span className="text-[9px] font-bold uppercase tracking-widest opacity-60 mb-0.5">
@@ -1886,7 +1938,7 @@ export default function LearningPage() {
                           {msg.role === "assistant" && (
                             <button
                               onClick={() => copyToClipboard(msg.content)}
-                              className="absolute right-2 top-2 opacity-0 group-hover:opacity-100 hover:opacity-100 transition p-1 rounded bg-white border border-slate-250 text-slate-500 hover:text-[#2563EB] cursor-pointer"
+                              className="absolute right-2 top-2 cursor-pointer rounded border border-[#dddbda] bg-white p-1 text-slate-500 opacity-0 transition hover:text-[#0176d3] group-hover:opacity-100"
                               title="Copy response"
                             >
                               <Copy size={11} />
@@ -1918,12 +1970,12 @@ export default function LearningPage() {
                       onChange={(e) => setChatInput(e.target.value)}
                       placeholder="Ask the AI Assistant..."
                       disabled={chatLoading}
-                      className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-800 outline-none focus:border-slate-350 disabled:opacity-50"
+                      className="flex-1 rounded-xl border border-[#dddbda] bg-slate-50 px-4 py-2.5 text-xs text-slate-800 outline-none focus:border-[#0176d3] disabled:opacity-50"
                     />
                     <button
                       type="submit"
                       disabled={chatLoading || !chatInput.trim()}
-                      className="rounded-xl bg-[#2563EB] hover:bg-[#1d4ed8] px-4 text-white transition disabled:opacity-55 active:scale-95 flex items-center justify-center cursor-pointer border-0"
+                      className="flex cursor-pointer items-center justify-center rounded-xl border-0 bg-[#0176d3] px-4 text-white transition hover:bg-[#014486] active:scale-95 disabled:opacity-50"
                     >
                       <Send size={13} />
                     </button>
@@ -2064,13 +2116,23 @@ export default function LearningPage() {
             <div className="mb-3 flex items-center justify-between gap-3">
               <p className="text-sm font-bold text-slate-900 truncate pr-4">{activeVideo.title}</p>
               <div className="flex items-center gap-2 shrink-0">
+                {activeVideo.url ? (
+                  <a
+                    href={activeVideo.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#dddbda] bg-white px-3 py-1.5 text-xs font-semibold text-[#0176d3] hover:bg-[#eef4ff]"
+                  >
+                    YouTube <ExternalLink size={12} />
+                  </a>
+                ) : null}
                 <button
                   onClick={() => {
                     setMiniPlayerVideo(activeVideo);
                     setShowMiniPlayer(true);
                     setActiveVideo(null);
                   }}
-                  className="rounded-lg border border-slate-350 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-55 shadow-xs bg-transparent cursor-pointer"
+                  className="cursor-pointer rounded-lg border border-[#dddbda] bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-xs hover:bg-[#f3f3f3]"
                 >
                   Picture in Picture
                 </button>

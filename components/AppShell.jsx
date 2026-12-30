@@ -6,6 +6,7 @@ import Sidebar from "./Sidebar";
 import { getAuditSessionDurationMs, trackLogout } from "../lib/auditTracker";
 import Avatar from "./Avatar";
 import { useAutoLogout } from "../lib/useAutoLogout";
+import { clearCachedSession, getClientSession, setCachedSessionUser } from "../lib/sessionClient";
 
 
 export default function AppShell({ children }) {
@@ -21,7 +22,6 @@ export default function AppShell({ children }) {
   const [profileSubmitting, setProfileSubmitting] = useState(false);
   const [profileError, setProfileError] = useState("");
   const [profileSuccess, setProfileSuccess] = useState("");
-  const [routeLoading, setRouteLoading] = useState(false);
   const [profileForm, setProfileForm] = useState({
     firstName: "",
     lastName: "",
@@ -30,7 +30,6 @@ export default function AppShell({ children }) {
     newPassword: "",
     confirmPassword: "",
   });
-  const showTopHeader = pathname === "/dashboard";
   
 
   useEffect(() => {
@@ -52,36 +51,14 @@ export default function AppShell({ children }) {
     }
   }, [sidebarMode]);
 
-  // useEffect(() => {
-  //   let mounted = true;
-  //   const loadSession = async () => {
-  //     setLoadingSession(true);
-  //     try {
-  //       const res = await fetch("/api/auth/session", { cache: "no-store" });
-  //       const data = await res.json();
-  //       if (!mounted) return;
-  //       setSessionUser(data?.user || null);
-  //     } catch {
-  //       if (!mounted) return;
-  //       setSessionUser(null);
-  //     } finally {
-  //       if (mounted) setLoadingSession(false);
-  //     }
-  //   };
-  //   loadSession();
-  //   return () => {
-  //     mounted = false;
-  //   };
-  // }, []);
   useEffect(() => {
     let mounted = true;
     const loadSession = async () => {
       setLoadingSession(true);
       try {
-        const res = await fetch("/api/auth/session", { cache: "no-store" });
-        const data = await res.json();
+        const user = await getClientSession({ force: true });
         if (!mounted) return;
-        setSessionUser(data?.user || null);
+        setSessionUser(user || null);
       } catch {
         if (!mounted) return;
         setSessionUser(null);
@@ -123,25 +100,10 @@ export default function AppShell({ children }) {
     }
   }, [isAuthRoute, isPublicRoute, loadingSession, router, sessionUser]);
 
-  useEffect(() => {
-    if (loadingSession) return;
-    setRouteLoading(true);
-    const timer = window.setTimeout(() => setRouteLoading(false), 350);
-    return () => window.clearTimeout(timer);
-  }, [pathname, loadingSession]);
-
-  const cycleCollapsed = () => {
-    setSidebarMode((prev) => (prev === "expanded" ? "collapsed" : "expanded"));
-  };
-  const expandSidebarOnHover = () => {
-    setSidebarMode((prev) => (prev === "collapsed" ? "expanded" : prev));
-  };
-
-  const sidebarWidthClass = sidebarMode === "collapsed" ? "pl-[78px]" : "pl-64";
-
   const restoreAdmin = async () => {
     const res = await fetch("/api/auth/restore", { method: "POST" });
     if (!res.ok) return;
+    clearCachedSession();
     window.location.href = "/dashboard";
   };
 
@@ -151,6 +113,7 @@ export default function AppShell({ children }) {
     } catch (err) {
       console.error("Logout error", err);
     }
+    clearCachedSession();
     setSessionUser(null);
     window.location.href = "/auth";
   };
@@ -227,12 +190,16 @@ export default function AppShell({ children }) {
       });
       const data = await res.json();
       if (!res.ok || data?.error) throw new Error(data?.error || "Failed to update profile.");
-      setSessionUser((prev) => ({
-        ...prev,
-        name: data?.user?.name || prev?.name,
-        email: data?.user?.email || prev?.email,
-        company: data?.user?.company || prev?.company,
-      }));
+      setSessionUser((prev) => {
+        const nextUser = {
+          ...prev,
+          name: data?.user?.name || prev?.name,
+          email: data?.user?.email || prev?.email,
+          company: data?.user?.company || prev?.company,
+        };
+        setCachedSessionUser(nextUser);
+        return nextUser;
+      });
       setProfileForm((prev) => ({ ...prev, newPassword: "", confirmPassword: "" }));
       setProfileSuccess("Profile updated successfully.");
       router.refresh();
@@ -255,67 +222,37 @@ export default function AppShell({ children }) {
   if (isPublicRoute) return <>{children}</>;
 
   return (
-    <div className="min-h-screen max-w-full overflow-x-hidden bg-slate-50">
+    <div className="min-h-screen max-w-full overflow-x-clip bg-[#f3f3f3]">
       <Sidebar
-        mode={sidebarMode}
-        onToggleCollapsed={cycleCollapsed}
-        onHoverExpand={expandSidebarOnHover}
         isAdmin={!!sessionUser?.is_admin}
         currentUser={sessionUser}
         onOpenProfileModal={openProfileModal}
         onEditProfileNavigate={navigateToUserProfileEditor}
         onLogout={logout}
       />
-      <div className={`relative max-w-full min-w-0 overflow-x-hidden transition-all print:pl-0 ${sidebarWidthClass}`}>
-        {routeLoading ? (
-          <div className="absolute inset-0 z-[55] flex items-center justify-center bg-slate-50/45 backdrop-blur-[1px]">
-            <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-2 shadow-sm">
-              <span className="h-5 w-5 animate-spin rounded-full border-2 border-slate-300 border-t-blue-600" />
-              <p className="text-sm font-medium text-slate-700">Loading...</p>
-            </div>
-          </div>
-        ) : null}
+      <div className="relative max-w-full min-w-0 overflow-x-clip transition-all print:pl-0">
         {(() => {
           if (!sessionUser) return null;
           const isImpersonating = !!sessionUser.admin_id;
-          const isNormalAdmin = !isImpersonating && !!sessionUser.is_admin;
-          const isNormalUser = !isImpersonating && !sessionUser.is_admin;
 
-          // CASE 1: Normal user -> Remove completely
-          if (isNormalUser) return null;
-
-          // CASE 3: Admin impersonation -> Show a top banner/header on all pages
+          // Admin impersonation -> Show a compact Salesforce top banner on all pages
           if (isImpersonating) {
             return (
-              <header className="border-b border-indigo-200 bg-indigo-50 px-5 py-3 shadow-sm">
-                <div className="flex flex-wrap items-center justify-between gap-3">
+              <header className="border-b border-[#0176d3]/30 bg-[#eef4ff] px-4 py-2 shadow-2xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <div className="h-2 w-2 rounded-full bg-indigo-600 animate-pulse"></div>
-                    <p className="text-sm font-bold text-indigo-900">
+                    <div className="h-2 w-2 rounded-full bg-[#0176d3] animate-pulse"></div>
+                    <p className="text-xs font-bold text-[#032d60]">
                       Logged in as {sessionUser.name || "User"}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
                     <button
                       onClick={restoreAdmin}
-                      className="rounded-lg border border-indigo-200 bg-white px-4 py-1.5 text-xs font-bold text-indigo-700 shadow-sm transition-all hover:bg-indigo-100 hover:scale-[0.98]"
+                      className="rounded-full border border-[#747474] bg-white px-3.5 py-1 text-xs font-semibold text-[#0176d3] transition hover:bg-[#f3f3f3]"
                     >
                       Return to Admin
                     </button>
-                  </div>
-                </div>
-              </header>
-            );
-          }
-
-          // CASE 2: Normal Admin -> KEEP existing functionality EXACTLY the same
-          if (isNormalAdmin && showTopHeader) {
-            return (
-              <header className="border-b border-slate-200 bg-white px-5 py-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-semibold text-slate-900">{sessionUser.name || "User"}</p>
-                    <p className="text-xs text-slate-500">Admin</p>
                   </div>
                 </div>
               </header>
@@ -327,18 +264,16 @@ export default function AppShell({ children }) {
 
         {(() => {
           const isImpersonating = !!sessionUser?.admin_id;
-          const isNormalAdmin = !isImpersonating && !!sessionUser?.is_admin;
-          const headerIsRendered = isImpersonating || (isNormalAdmin && showTopHeader);
-          
+
           return (
-            <div className={`${headerIsRendered ? "min-h-[calc(100vh-57px)]" : "min-h-screen"} max-w-full min-w-0 overflow-x-hidden`}>
+            <div className={`${isImpersonating ? "min-h-[calc(100vh-145px)]" : "min-h-[calc(100vh-88px)]"} max-w-full min-w-0 overflow-x-hidden`}>
               {children}
             </div>
           );
         })()}
       </div>
       {isProfileModalOpen ? (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
           <div className="w-full max-w-xl rounded-2xl bg-white p-5 shadow-2xl">
             <div className="mb-4 flex items-start justify-between gap-3">
               <div>

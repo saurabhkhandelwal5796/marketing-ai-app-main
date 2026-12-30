@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getSupabaseServerClient } from "../../../lib/supabaseServer";
 import { getSessionFromCookies } from "../../../lib/authSession";
 import { getAuditSessionId } from "../../../lib/auditTracker";
+import { computeAutoNumberMap } from "../../../lib/objectUtils";
 
 function normalizeMilestoneStatus(value) {
   const status = String(value || "").trim();
@@ -48,7 +49,7 @@ async function enrichMilestones(supabase, milestones) {
 
   const [{ data: campaigns = [] }, { data: users = [] }, { data: taskRows = [] }] = await Promise.all([
     campaignIds.length
-      ? supabase.from("campaigns").select("id,name,company,goal,created_at").in("id", campaignIds)
+      ? supabase.from("campaigns").select("id,name,company,goal,campaign_no,created_at").in("id", campaignIds)
       : Promise.resolve({ data: [] }),
     assigneeIds.length
       ? supabase.from("users").select("id,name,email,avatar").in("id", assigneeIds)
@@ -56,12 +57,24 @@ async function enrichMilestones(supabase, milestones) {
     milestoneIds.length
       ? supabase
           .from("milestone_tasks")
-          .select("id,milestone_id,title,task_type,assignee_id,status,created_at")
+          .select("id,milestone_id,title,description,task_type,assignee_id,status,created_at")
           .in("milestone_id", milestoneIds)
-          .order("created_at", { ascending: true })
+          .order("created_at", { ascending: false })
+          .then(async (res) => {
+            if (res.error && /description/i.test(String(res.error.message || ""))) {
+              return supabase
+                .from("milestone_tasks")
+                .select("id,milestone_id,title,task_type,assignee_id,status,created_at")
+                .in("milestone_id", milestoneIds)
+                .order("created_at", { ascending: false });
+            }
+            return res;
+          })
       : Promise.resolve({ data: [] }),
   ]);
 
+  const milestoneNumberMap = computeAutoNumberMap(items, "MS", 3);
+  const taskNumberMap = computeAutoNumberMap(taskRows || [], "TSK", 3);
   const campaignById = Object.fromEntries((campaigns || []).map((campaign) => [campaign.id, campaign]));
   const userById = Object.fromEntries((users || []).map((user) => [user.id, user]));
 
@@ -70,6 +83,7 @@ async function enrichMilestones(supabase, milestones) {
     const taskAssignee = userById[task.assignee_id] || null;
     const enrichedTask = {
       ...task,
+      auto_number: taskNumberMap.get(String(task.id)) || "TSK-001",
       task_type: task.task_type || "Generic Task",
       status: normalizeTaskStatus(task.status),
       assignee_name: taskAssignee?.name || "-",
@@ -89,9 +103,11 @@ async function enrichMilestones(supabase, milestones) {
 
     return {
       ...milestone,
+      auto_number: milestoneNumberMap.get(String(milestone.id)) || "MS-001",
       status,
       progress,
       campaign_name: campaign?.name || "-",
+      campaign_no: campaign?.campaign_no || null,
       campaign_company: campaign?.company || "",
       campaign_created_at: campaign?.created_at || null,
       assignee_name: assignee?.name || "-",

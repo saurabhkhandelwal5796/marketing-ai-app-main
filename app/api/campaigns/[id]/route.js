@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { getSupabaseServerClient } from "../../../../lib/supabaseServer";
 import { getSessionFromCookies } from "../../../../lib/authSession";
+import { fallbackAutoNumberFromId } from "../../../../lib/objectUtils";
+
+const UUID_RE = /^[0-9a-f-]{36}$/i;
 
 const isMissingUpdatedByError = (message = "") =>
   /column .*updated_by.* does not exist/i.test(message) ||
@@ -19,7 +22,19 @@ export async function GET(_req, { params }) {
       .single();
 
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-    return NextResponse.json({ campaign: data });
+    const actorIds = [data?.created_by, data?.updated_by].filter((v) => typeof v === "string" && UUID_RE.test(v));
+    let userById = {};
+    if (actorIds.length) {
+      const { data: users } = await supabase.from("users").select("id,name").in("id", actorIds);
+      userById = Object.fromEntries((users || []).map((u) => [u.id, u.name]));
+    }
+    const enriched = {
+      ...data,
+      auto_number: data?.campaign_no || fallbackAutoNumberFromId("C", data?.id),
+      created_by_name: userById[data?.created_by] || (data?.created_by && !UUID_RE.test(data.created_by) ? data.created_by : "-"),
+      last_modified_by_name: userById[data?.updated_by] || (data?.updated_by && !UUID_RE.test(data.updated_by) ? data.updated_by : "-"),
+    };
+    return NextResponse.json({ campaign: enriched });
   } catch (error) {
     return NextResponse.json({ error: error?.message || "Failed to fetch campaign." }, { status: 500 });
   }

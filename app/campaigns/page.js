@@ -1,9 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { Megaphone, Pencil } from "lucide-react";
 import { useAuditUserAndPage } from "../../lib/useAuditPageVisit";
 import SortableHeader from "../../components/SortableHeader";
+import { downloadCsvFile } from "../../lib/objectUtils";
+import { ConfirmDialog, ExportButton, KanbanBoard, SelectionActionBar, TableSkeleton, ViewModeToggle } from "../../components/salesforce/ObjectPrimitives";
 
 // const formatDate = (value) => {
 //   if (!value) return "-";
@@ -46,8 +50,10 @@ export default function CampaignListPage() {
   const [isFetching, setIsFetching] = useState(false);
   const createInFlightRef = useRef(false);
   const fetchInFlightRef = useRef(false);
- const [editingId, setEditingId] = useState(null);
-const [editingName, setEditingName] = useState("");
+  const [editingId, setEditingId] = useState(null);
+  const [editingName, setEditingName] = useState("");
+  const [viewMode, setViewMode] = useState("list"); // list | kanban
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   const onSort = (key) => {
     if (sortBy === key) {
@@ -91,14 +97,14 @@ const [editingName, setEditingName] = useState("");
   }, [PAGE_SIZE, search, sortBy, sortOrder]);
 
   useEffect(() => {
-    setOffset(0);
-    setCampaigns([]);
-    loadCampaigns({ nextOffset: 0, append: false });
-  }, [sortBy, sortOrder]);
-
-  useEffect(() => {
-    loadCampaigns({ nextOffset: 0, append: false });
-  }, [loadCampaigns]);
+    const delay = search.trim() ? 220 : 0;
+    const timer = window.setTimeout(() => {
+      setOffset(0);
+      loadCampaigns({ nextOffset: 0, append: false });
+    }, delay);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sortBy, sortOrder, search]);
 
   useEffect(() => {
     const onScroll = () => {
@@ -236,7 +242,40 @@ const handleNameSave = async (id) => {
 
 
 
-  const handleDeleteSelected = async () => {
+  const handleExport = () => {
+    const source = selectedCampaignIds.length
+      ? campaigns.filter((c) => selectedCampaignIds.includes(c.id))
+      : campaigns;
+    if (!source.length) return;
+    downloadCsvFile({
+      filename: `campaigns-${new Date().toISOString().slice(0, 10)}.csv`,
+      headers: [
+        "Campaign No.",
+        "Campaign Name",
+        "Created Date",
+        "Status",
+        "Last Modified Date",
+        "Created By",
+        "Last Modified By",
+      ],
+      rows: source.map((item, idx) => [
+        item.campaign_no || `C-${String(idx + 1).padStart(2, "0")}`,
+        item.name || "Generating title...",
+        formatDate(item.created_at),
+        item.status || "Open",
+        formatDate(item.updated_at),
+        item.created_by_name || item.created_by || "-",
+        item.last_modified_by_name || item.updated_by || "-",
+      ]),
+    });
+  };
+
+  const handleDeleteSelected = () => {
+    if (!selectedCampaignIds.length || deleting) return;
+    setConfirmDeleteOpen(true);
+  };
+
+  const confirmDeleteSelected = async () => {
     if (!selectedCampaignIds.length || deleting) return;
     setDeleting(true);
     setError("");
@@ -252,41 +291,48 @@ const handleNameSave = async (id) => {
       }
       setCampaigns((prev) => prev.filter((item) => !selectedCampaignIds.includes(item.id)));
       setSelectedCampaignIds([]);
+      setConfirmDeleteOpen(false);
     } catch (err) {
       setError(err.message || "Failed to delete campaigns.");
+      setConfirmDeleteOpen(false);
     } finally {
       setDeleting(false);
     }
   };
 
   return (
-    <main className="p-6">
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-xl font-semibold text-slate-900">Campaigns</h1>
-            <p className="mt-1 text-sm text-slate-500">Open an existing campaign or create a new one.</p>
-          </div>
-          <div className="w-full max-w-sm">
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search by Campaign no. or name"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-700 outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
-            />
-          </div>
+    <main className="min-h-full space-y-2.5 bg-[#f3f3f3] p-2.5 sm:p-3">
+      <div className="rounded-lg border border-[#dddbda] bg-white px-3 py-2 shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <button
-              onClick={handleDeleteSelected}
-              disabled={deleting || selectedCampaignIds.length === 0}
-              className="rounded-lg border border-red-300 bg-white px-4 py-2 text-sm font-semibold text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {deleting ? "Deleting..." : `Delete${selectedCampaignIds.length ? ` (${selectedCampaignIds.length})` : ""}`}
-            </button>
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#0176d3] text-white">
+              <Megaphone size={15} />
+            </div>
+            <div className="flex items-baseline gap-2">
+              <h1 className="text-sm font-bold text-[#032d60]">Campaigns</h1>
+              <span className="text-[11px] font-medium text-[#706e6b]">({campaigns.length})</span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="w-full sm:w-56">
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search by Campaign no. or name"
+                className="h-8 w-full rounded-md border border-[#c9c9c9] bg-white px-2.5 text-xs text-[#181818] outline-none focus:border-[#0176d3]"
+              />
+            </div>
+            <ViewModeToggle view={viewMode} onChange={setViewMode} />
+            <ExportButton
+              onClick={handleExport}
+              disabled={campaigns.length === 0}
+              label={selectedCampaignIds.length ? `Export (${selectedCampaignIds.length})` : "Export"}
+            />
             <button
               onClick={handleCreateNew}
               disabled={creating}
-              className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+              className="inline-flex h-8 items-center rounded-full bg-[#0176d3] px-3.5 text-xs font-semibold text-white transition hover:bg-[#014486] disabled:cursor-not-allowed disabled:opacity-60"
             >
               {creating ? "Creating..." : "New"}
             </button>
@@ -294,37 +340,25 @@ const handleNameSave = async (id) => {
         </div>
 
         {error ? (
-          <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          <div className="mt-2 rounded-md border border-red-200 bg-red-50 px-3 py-1.5 text-xs text-[#ba0517]">
             {error}
           </div>
         ) : null}
+      </div>
 
-        <div className="mt-5 overflow-hidden rounded-xl border border-slate-200">
-          {loading ? (
-            <div className="p-4 text-sm text-slate-500">Loading campaigns...</div>
-          // ) : campaigns.length === 0 ? (
-          //   <div className="p-6 text-sm text-slate-500">No campaigns found</div>
-          // ) : (
-             ) : campaigns.length === 0 ? (
-                <div className="p-6 text-sm text-slate-500">No campaigns found</div>
-              ) : (
-
-
-            <table className="w-full text-left text-sm">
-              <thead className="bg-slate-50 text-slate-600">
+      <div className="overflow-hidden rounded-lg border border-[#dddbda] bg-white shadow-2xs">
+        {loading ? (
+          <div className="p-3">
+            <TableSkeleton rows={6} cols={8} />
+          </div>
+        ) : campaigns.length === 0 ? (
+          <div className="p-6 text-center text-xs text-[#706e6b]">No campaigns found</div>
+        ) : viewMode === "list" ? (
+          <div className="overflow-x-auto">
+            <table className="salesforce-table">
+              <thead>
                 <tr>
-                  {/* <th className="px-4 py-3 font-medium">S.No.</th> */}
-                  <th className="px-4 py-3 font-medium">Campaign No.</th>
-                  <th className="px-4 py-3 font-medium">Campaign Name</th>
-                  <th className="px-4 py-3 font-medium">Status</th>
-                  {/* <th className="px-4 py-3 font-medium">Created Date</th> 
-                  <th className="px-4 py-3 font-medium">Last Modified Date</th> */}
-                  <SortableHeader label="Created Date" sortKey="created_at" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
-                   <SortableHeader label="Last Modified Date" sortKey="updated_at" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
-
-                  <th className="px-4 py-3 font-medium">Created By</th>
-                  <th className="px-4 py-3 font-medium">Last Modified By</th>
-                  <th className="px-4 py-3 font-medium text-center">
+                  <th className="w-10 text-center">
                     <input
                       type="checkbox"
                       checked={allSelected}
@@ -333,102 +367,179 @@ const handleNameSave = async (id) => {
                       aria-label="Select all campaigns"
                     />
                   </th>
+                  <SortableHeader label="Campaign No." sortKey="campaign_no" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                  <SortableHeader label="Campaign Name" sortKey="name" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                  <SortableHeader label="Created Date" sortKey="created_at" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                  <SortableHeader label="Status" sortKey="status" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                  <SortableHeader label="Last Modified Date" sortKey="updated_at" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                  <SortableHeader label="Created By" sortKey="created_by" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                  <SortableHeader label="Last Modified By" sortKey="updated_by" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
                 </tr>
               </thead>
-              {/* <tbody>
-                {campaigns.map((item, idx) => (
-                  <tr */}
-                  <tbody>
-                    {campaigns.map((item, idx) => (
-                      <tr
-
-                    key={item.id}
-                    onClick={() => router.push(`/campaigns/${item.id}`)}
-                    className="cursor-pointer border-t border-slate-200 transition hover:bg-slate-50"
-                  >
-                    {/* <td className="px-4 py-3 text-slate-600">{idx + 1}</td> */}
-                    <td className="px-4 py-3 font-medium text-slate-700">
-                    {/* {`C-${String(item.campaign_no ?? idx + 1).padStart(2, "0")}`} */}
-                    {item.campaign_no || `C-${String(idx + 1).padStart(2, "0")}`}
-                  </td> 
-
-                    {/* <td className="px-4 py-3 font-medium text-blue-700 underline-offset-2 hover:underline">
-                      {item.name || "Generating title..."}
-                    </td> */}
-                    <td
-                      className="px-4 py-3 font-medium"
-                      onClick={(e) => e.stopPropagation()}
+              <tbody>
+                {campaigns.map((item, idx) => {
+                  const autoNo = item.campaign_no || `C-${String(idx + 1).padStart(2, "0")}`;
+                  return (
+                    <tr
+                      key={item.id}
                     >
-                      {editingId === item.id ? (
+                      <td className="w-10 text-center" onClick={(e) => e.stopPropagation()}>
                         <input
-                          autoFocus
-                          value={editingName}
-                          onChange={(e) => setEditingName(e.target.value)}
-                          onBlur={() => handleNameSave(item.id)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") handleNameSave(item.id);
-                            if (e.key === "Escape") setEditingId(null);
-                          }}
-                          className="w-full rounded border border-blue-400 px-2 py-0.5 text-sm text-slate-800 outline-none focus:ring-2 focus:ring-blue-100"
+                          type="checkbox"
+                          checked={selectedCampaignIds.includes(item.id)}
+                          onChange={() => toggleSelectOne(item.id)}
+                          aria-label={`Select campaign ${item.name || idx + 1}`}
                         />
-                      ) : (
-                        <span
-                          onClick={() => { setEditingId(item.id); setEditingName(item.name || ""); }}
-                          className="cursor-text text-blue-700 underline-offset-2 hover:underline"
-                          title="Click to rename"
-                        >
-                          {item.name || "Generating title..."}
-                        </span>
-                      )}
-                    </td>
-
-
-                    {/* <td className="px-4 py-3 text-slate-600">{item.status || "Open"}</td> */}
-                    <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
-                      <select
-                        value={item.status || "Open"}
-                        onChange={(e) => handleStatusChange(item.id, e.target.value)}
-                        className={`rounded-full border px-2.5 py-1 text-xs font-semibold outline-none cursor-pointer ${
-                          (item.status || "Open") === "Open"
-                            ? "border-blue-200 bg-blue-50 text-blue-700"
-                            : (item.status || "Open") === "In progress"
-                            ? "border-amber-200 bg-amber-50 text-amber-700"
-                            : "border-slate-200 bg-slate-100 text-slate-600"
-                        }`}
-                      >
-                        <option value="Open">Open</option>
-                        <option value="In progress">In progress</option>
-                        <option value="Closed">Closed</option>
-                      </select>
-                    </td>
-
-                    <td className="px-4 py-3 text-slate-600">{formatDate(item.created_at)}</td>
-                    <td className="px-4 py-3 text-slate-600">{formatDate(item.updated_at)}</td>
-                    <td className="px-4 py-3 text-slate-600">{item.created_by_name || item.created_by || "-"}</td>
-                    <td className="px-4 py-3 text-slate-600">
-                    {item.last_modified_by_name || item.updated_by || "-"}
-
-                      {/* {item.updated_by || "-"} */}
-                    </td>
-                    <td className="px-4 py-3 text-center">
-                      <input
-                        type="checkbox"
-                        checked={selectedCampaignIds.includes(item.id)}
-                        onChange={() => toggleSelectOne(item.id)}
+                      </td>
+                      <td
                         onClick={(e) => e.stopPropagation()}
-                        aria-label={`Select campaign ${item.name || idx + 1}`}
-                      />
-                    </td>
-                  </tr>
-                ))}
+                        className="whitespace-nowrap"
+                      >
+                        <Link
+                          href={`/campaigns/${item.id}`}
+                          className="inline-block rounded bg-[#eef4ff] px-2 py-0.5 font-mono text-[11px] font-bold text-[#0176d3] hover:underline"
+                        >
+                          {autoNo}
+                        </Link>
+                      </td>
+                      <td className="font-medium" onClick={(e) => e.stopPropagation()}>
+                        {editingId === item.id ? (
+                          <input
+                            autoFocus
+                            value={editingName}
+                            onChange={(e) => setEditingName(e.target.value)}
+                            onBlur={() => handleNameSave(item.id)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") handleNameSave(item.id);
+                              if (e.key === "Escape") setEditingId(null);
+                            }}
+                            className="w-full rounded border border-[#0176d3] px-2 py-0.5 text-xs text-[#181818] outline-none focus:ring-2 focus:ring-[#0176d3]/20"
+                          />
+                        ) : (
+                          <div className="flex items-center gap-2">
+                            <Link
+                              href={`/campaigns/${item.id}`}
+                              className="font-semibold text-[#0176d3] hover:underline"
+                            >
+                              {item.name || "Generating title..."}
+                            </Link>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingId(item.id);
+                                setEditingName(item.name || "");
+                              }}
+                              title="Rename campaign"
+                              aria-label="Rename campaign"
+                              className="rounded p-1 text-[#706e6b] hover:bg-[#eef4ff] hover:text-[#0176d3]"
+                            >
+                              <Pencil size={12} />
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap text-xs text-[#444444]">{formatDate(item.created_at)}</td>
+                      <td onClick={(e) => e.stopPropagation()}>
+                        <select
+                          value={item.status || "Open"}
+                          onChange={(e) => handleStatusChange(item.id, e.target.value)}
+                          className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold outline-none cursor-pointer ${
+                            (item.status || "Open") === "Open"
+                              ? "border-blue-200 bg-[#eef4ff] text-[#0176d3]"
+                              : (item.status || "Open") === "In progress"
+                              ? "border-amber-200 bg-amber-50 text-[#dd7a01]"
+                              : "border-emerald-200 bg-emerald-50 text-[#2e844a]"
+                          }`}
+                        >
+                          <option value="Open">Open</option>
+                          <option value="In progress">In progress</option>
+                          <option value="Closed">Closed</option>
+                        </select>
+                      </td>
+                      <td className="whitespace-nowrap text-xs text-[#444444]">{formatDate(item.updated_at)}</td>
+                      <td className="text-xs text-[#444444]">{item.created_by_name || item.created_by || "-"}</td>
+                      <td className="text-xs text-[#444444]">{item.last_modified_by_name || item.updated_by || "-"}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
-          )}
-        </div>
-        {loadingMore ? (
-          <div className="mt-3 text-center text-sm text-slate-500">Loading more campaigns...</div>
-        ) : null}
+          </div>
+        ) : (
+          <div className="p-3">
+            <KanbanBoard
+              columns={["Open", "In progress", "Closed"].map((st) => ({
+                key: st,
+                label: st,
+                items: campaigns.filter((c) => (c.status || "Open") === st),
+              }))}
+              emptyText="No campaigns"
+              renderCard={(item) => (
+                <article
+                  key={item.id}
+                  onClick={() => router.push(`/campaigns/${item.id}`)}
+                  className="cursor-pointer rounded-md border border-[#dddbda] bg-white p-3 shadow-2xs transition hover:border-[#0176d3]"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <Link
+                      href={`/campaigns/${item.id}`}
+                      onClick={(e) => e.stopPropagation()}
+                      className="text-xs font-semibold text-[#0176d3] hover:underline"
+                    >
+                      {item.name || "Generating title..."}
+                    </Link>
+                    <Link
+                      href={`/campaigns/${item.id}`}
+                      onClick={(e) => e.stopPropagation()}
+                      className="shrink-0 rounded bg-[#eef4ff] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#0176d3] hover:underline"
+                    >
+                      {item.campaign_no || "C-01"}
+                    </Link>
+                  </div>
+                  <p className="mt-1.5 text-[11px] text-[#706e6b]">
+                    Created: {formatDate(item.created_at)}
+                  </p>
+                  <div className="mt-2 flex items-center justify-between gap-2" onClick={(e) => e.stopPropagation()}>
+                    <span className="truncate text-[11px] text-[#444444]">
+                      {item.created_by_name || item.created_by || "-"}
+                    </span>
+                    <select
+                      value={item.status || "Open"}
+                      onChange={(e) => handleStatusChange(item.id, e.target.value)}
+                      className="rounded-full border border-[#dddbda] bg-[#fafaf9] px-2 py-0.5 text-[11px] font-semibold text-[#181818] outline-none"
+                    >
+                      <option value="Open">Open</option>
+                      <option value="In progress">In progress</option>
+                      <option value="Closed">Closed</option>
+                    </select>
+                  </div>
+                </article>
+              )}
+            />
+          </div>
+        )}
       </div>
+      {loadingMore ? (
+        <div className="text-center text-xs text-[#706e6b]">Loading more campaigns...</div>
+      ) : null}
+
+      <SelectionActionBar
+        count={selectedCampaignIds.length}
+        deleting={deleting}
+        onDeleteSelected={handleDeleteSelected}
+      />
+
+      <ConfirmDialog
+        open={confirmDeleteOpen}
+        title="Delete Selected Campaigns"
+        message={`Delete ${selectedCampaignIds.length} selected campaign${selectedCampaignIds.length === 1 ? "" : "s"}? This action cannot be undone.`}
+        confirmLabel="Delete Selected"
+        loading={deleting}
+        onConfirm={confirmDeleteSelected}
+        onCancel={() => {
+          if (!deleting) setConfirmDeleteOpen(false);
+        }}
+      />
     </main>
   );
 }

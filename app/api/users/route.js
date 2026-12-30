@@ -2,6 +2,9 @@ import { NextResponse } from "next/server";
 import { getSupabaseServerClient } from "../../../lib/supabaseServer";
 import { getSessionFromCookies } from "../../../lib/authSession";
 import { hashPassword } from "../../../lib/passwords";
+import { computeAutoNumberMap } from "../../../lib/objectUtils";
+
+const USER_SORT_FIELDS = new Set(["auto_number", "name", "created_at", "status", "email", "is_admin"]);
 
 function initialsFromName(name) {
   const parts = String(name || "")
@@ -24,7 +27,9 @@ export async function GET(req) {
     const status = String(searchParams.get("status") || "all").trim();
     const page = Math.max(1, Number(searchParams.get("page") || "1"));
     const pageSize = Math.min(50, Math.max(1, Number(searchParams.get("pageSize") || "10")));
-    const sortBy = searchParams.get("sortBy") || "created_at";
+    const rawSortBy = String(searchParams.get("sortBy") || "created_at");
+    const safeSortKey = USER_SORT_FIELDS.has(rawSortBy) ? rawSortBy : "created_at";
+    const sortBy = safeSortKey === "auto_number" ? "created_at" : safeSortKey;
     const sortOrder = searchParams.get("sortOrder") || "desc";
     const ascending = sortOrder === "asc";
     const from = (page - 1) * pageSize;
@@ -50,7 +55,13 @@ export async function GET(req) {
     }
     const { data, error, count } = await query;
     if (error) throw new Error(error.message);
-    const users = (data || []).map((u) => ({ ...u, status: u.status || "Active" }));
+    const { data: allUserIds } = await supabase.from("users").select("id,created_at");
+    const userNumMap = computeAutoNumberMap(allUserIds || data || [], "USR", 3);
+    const users = (data || []).map((u) => ({
+      ...u,
+      auto_number: userNumMap.get(String(u.id)) || "USR-001",
+      status: u.status || "Active",
+    }));
     return NextResponse.json({ users, pagination: { page, pageSize, total: count ?? users.length } });
   } catch (e) {
     return NextResponse.json({ error: e?.message || "Failed to fetch users." }, { status: 500 });

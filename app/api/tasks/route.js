@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getSupabaseServerClient } from "../../../lib/supabaseServer";
 import { getSessionFromCookies } from "../../../lib/authSession";
 import { getAuditSessionId } from "../../../lib/auditTracker";
+import { computeAutoNumberMap } from "../../../lib/objectUtils";
 
 export async function GET(req) {
   try {
@@ -32,19 +33,26 @@ export async function GET(req) {
     const { data, error } = await query;
     if (error) throw new Error(error.message);
 
-    let milestoneQuery = supabase
-      .from("milestone_tasks")
-      .select("id,title,task_type,assignee_id,priority,status,due_date,created_at,milestones!inner(title,campaign_id,end_date,description)")
-      .order("created_at", { ascending: false });
+    const runMilestoneQuery = async (withDescription) => {
+      const cols = withDescription
+        ? "id,milestone_id,title,description,task_type,assignee_id,priority,status,due_date,created_at,milestones!inner(id,title,campaign_id,end_date,description)"
+        : "id,milestone_id,title,task_type,assignee_id,priority,status,due_date,created_at,milestones!inner(id,title,campaign_id,end_date,description)";
+      let mq = supabase.from("milestone_tasks").select(cols).order("created_at", { ascending: false });
+      if (session.is_admin) {
+        if (userId) mq = mq.eq("assignee_id", userId);
+      } else {
+        mq = mq.eq("assignee_id", session.id);
+      }
+      if (campaignId) mq = mq.eq("milestones.campaign_id", campaignId);
+      return mq;
+    };
 
-    if (session.is_admin) {
-      if (userId) milestoneQuery = milestoneQuery.eq("assignee_id", userId);
-    } else {
-      milestoneQuery = milestoneQuery.eq("assignee_id", session.id);
+    let { data: milestoneRows, error: milestoneError } = await runMilestoneQuery(true);
+    if (milestoneError && /description/i.test(String(milestoneError.message || ""))) {
+      const retry = await runMilestoneQuery(false);
+      milestoneRows = retry.data;
+      milestoneError = retry.error;
     }
-    if (campaignId) milestoneQuery = milestoneQuery.eq("milestones.campaign_id", campaignId);
-
-    const { data: milestoneRows, error: milestoneError } = await milestoneQuery;
     if (milestoneError) throw new Error(milestoneError.message);
 
     const normalizedMilestoneTasks = (milestoneRows || []).map((row) => {
@@ -54,7 +62,7 @@ export async function GET(req) {
       return {
         id: `milestone:${row.id}`,
         title: row?.title || "",
-        description: m?.description || null,
+        description: row?.description || m?.description || null,
         assignee_id: row?.assignee_id || null,
         assignee_team: null,
         priority: row?.priority || "Medium",
@@ -62,6 +70,7 @@ export async function GET(req) {
         task_type: row?.task_type || "Generic Task",
         // due_date: m?.end_date || null,
         due_date: row?.due_date || m?.end_date || null,
+        milestone_id: row?.milestone_id || m?.id || null,
         milestone_name: m?.title || null,
         channel_tags: [],
         campaign_context: "Milestone task",
@@ -71,17 +80,31 @@ export async function GET(req) {
     });
 
     // Combine and sort all tasks
-    const allTasks = [...(data || []), ...normalizedMilestoneTasks];
+    const combinedRaw = [...(data || []), ...normalizedMilestoneTasks];
+    const autoNumMap = computeAutoNumberMap(combinedRaw, "TSK", 3);
+    const allTasks = combinedRaw.map((t) => ({
+      ...t,
+      auto_number: autoNumMap.get(String(t.id)) || "TSK-001",
+    }));
     allTasks.sort((a, b) => {
-      const aVal = a[sortBy];
-      const bVal = b[sortBy];
-      
+      const rawA = a[sortBy];
+      const rawB = b[sortBy];
+
       // Handle null/undefined values
-      if (aVal == null && bVal == null) return 0;
-      if (aVal == null) return ascending ? 1 : -1;
-      if (bVal == null) return ascending ? -1 : 1;
-      
-      // Compare values
+      if (rawA == null && rawB == null) return 0;
+      if (rawA == null) return ascending ? 1 : -1;
+      if (rawB == null) return ascending ? -1 : 1;
+
+      if (sortBy === "created_at" || sortBy === "due_date") {
+        const timeA = Date.parse(rawA);
+        const timeB = Date.parse(rawB);
+        if (Number.isFinite(timeA) && Number.isFinite(timeB)) {
+          return ascending ? timeA - timeB : timeB - timeA;
+        }
+      }
+
+      const aVal = String(rawA).toLowerCase();
+      const bVal = String(rawB).toLowerCase();
       if (aVal < bVal) return ascending ? -1 : 1;
       if (aVal > bVal) return ascending ? 1 : -1;
       return 0;

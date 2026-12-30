@@ -7,12 +7,12 @@ export async function GET() {
   const session = await getSessionFromCookies();
   if (!session) return NextResponse.json({ user: null }, { status: 401 });
   try {
-    // Automatically check and refresh Google integration if active
-    try {
-      await checkAndRefreshGoogleToken(session.id);
-    } catch (gErr) {
-      console.error("Session Google token refresh check failed:", gErr);
-    }
+    // Run Google token refresh asynchronously so session validation never stalls page/tab loads
+    Promise.resolve()
+      .then(() => checkAndRefreshGoogleToken(session.id))
+      .catch((gErr) => {
+        console.error("Session Google token refresh check failed:", gErr);
+      });
 
     const supabase = getSupabaseServerClient();
     const { data, error } = await supabase
@@ -31,18 +31,28 @@ export async function GET() {
       return NextResponse.json({ error: "Account not active.", user: null }, { status: 403 });
     }
 
-    // Refresh cookie with latest status/company/name in case admin updated it
-    await setSessionCookie({
-      id: data.id,
-      name: data.name,
-      email: data.email,
-      role: data.role,
-      is_admin: !!data.is_admin,
-      company: data.company,
-      status,
-      admin_id: session.admin_id || null,
-      admin_name: session.admin_name || null,
-    });
+    // Only re-sign and write cookie if user fields changed since cookie was issued
+    const cookieChanged =
+      data.name !== session.name ||
+      data.email !== session.email ||
+      data.role !== session.role ||
+      Boolean(data.is_admin) !== Boolean(session.is_admin) ||
+      data.company !== session.company ||
+      status !== String(session.status || "Active");
+
+    if (cookieChanged) {
+      await setSessionCookie({
+        id: data.id,
+        name: data.name,
+        email: data.email,
+        role: data.role,
+        is_admin: !!data.is_admin,
+        company: data.company,
+        status,
+        admin_id: session.admin_id || null,
+        admin_name: session.admin_name || null,
+      });
+    }
 
     return NextResponse.json({
       user: {

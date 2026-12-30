@@ -26,6 +26,15 @@ const isMissingCampaignExtraColumnError = (message = "") =>
   /Could not find the 'status' column of 'campaigns' in the schema cache/i.test(message);
 
 const ALLOWED_STATUSES = new Set(["Open", "In progress", "Closed"]);
+const ALLOWED_SORT_FIELDS = new Set([
+  "campaign_no",
+  "name",
+  "created_at",
+  "status",
+  "updated_at",
+  "created_by",
+  "updated_by",
+]);
 
 export async function GET(req) {
   try {
@@ -42,7 +51,8 @@ export async function GET(req) {
     const offset = Math.max(Number(searchParams.get("offset")) || 0, 0);
 
     const search = String(searchParams.get("search") || "").trim();
-    const sortBy = searchParams.get("sortBy") || "created_at";
+    const rawSortBy = String(searchParams.get("sortBy") || "created_at");
+    const sortBy = ALLOWED_SORT_FIELDS.has(rawSortBy) ? rawSortBy : "created_at";
     const sortOrder = searchParams.get("sortOrder") || "desc";
     const ascending = sortOrder === "asc";
     const supabase = getSupabaseServerClient();

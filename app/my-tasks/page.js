@@ -1,11 +1,16 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { getCurrentSessionId, getCurrentUserId } from "../../lib/getCurrentUserId";
-import { Pencil, Trash2 } from "lucide-react";
+import { getClientSession } from "../../lib/sessionClient";
+import { ChevronDown, ClipboardList, Eye, Pencil, Search, Trash2 } from "lucide-react";
 import Avatar from "../../components/Avatar";
 import SortableHeader from "../../components/SortableHeader";
+import { downloadCsvFile } from "../../lib/objectUtils";
+import { ConfirmDialog, ExportButton, SelectionActionBar, TableSkeleton, ViewModeToggle } from "../../components/salesforce/ObjectPrimitives";
+import { CreateTaskModal } from "../../components/salesforce/CreateMilestoneTaskModals";
 
 
 const PENDING_VIEW_TASK_KEY = "audit.pendingViewedTask";
@@ -148,6 +153,7 @@ function StatusPipeline({ value, onChange, disabled = false, compact = false, on
 
 export default function MyTasksPage() {
   const router = useRouter();
+  const [sessionUser, setSessionUser] = useState(null);
   const [users, setUsers] = useState([]);
   const [userId, setUserId] = useState("");
   const [tasks, setTasks] = useState([]);
@@ -163,6 +169,21 @@ export default function MyTasksPage() {
   const selectAllRef = useRef(null);
   const [sortBy, setSortBy] = useState("created_at");
   const [sortOrder, setSortOrder] = useState("desc");
+  const [openActionMenu, setOpenActionMenu] = useState(null); // { task, top, right }
+  const [confirmState, setConfirmState] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [createTaskOpen, setCreateTaskOpen] = useState(false);
+
+  useEffect(() => {
+    if (!openActionMenu) return undefined;
+    const close = () => setOpenActionMenu(null);
+    document.addEventListener("mousedown", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [openActionMenu]);
 
   const onSort = (key) => {
     if (sortBy === key) {
@@ -198,29 +219,38 @@ export default function MyTasksPage() {
   }, []);
 
   useEffect(() => {
-    const loadUsers = async () => {
+    const loadInitial = async () => {
       setLoadingUsers(true);
       setError("");
       try {
-        const res = await fetch("/api/users");
-        const data = await res.json();
-        if (!res.ok || data?.error) throw new Error(data?.error || "Failed to load users.");
-        const list = Array.isArray(data.users) ? data.users : [];
+        const [sess, usersRes, campsRes] = await Promise.all([
+          getClientSession().catch(() => null),
+          fetch("/api/users"),
+          fetch("/api/campaigns"),
+        ]);
+        setSessionUser(sess || null);
+        const [usersData, campsData] = await Promise.all([usersRes.json(), campsRes.json()]);
+        if (campsRes.ok && !campsData?.error) {
+          const map = {};
+          for (const c of campsData.campaigns || []) map[c.id] = c;
+          setCampaignsById(map);
+        }
+        if (!usersRes.ok || usersData?.error) throw new Error(usersData?.error || "Failed to load users.");
+        const list = Array.isArray(usersData.users) ? usersData.users : [];
         setUsers(list);
         const qp =
           typeof window !== "undefined"
             ? new URLSearchParams(window.location.search).get("userId") || ""
             : "";
         const preferred = qp && list.some((u) => u.id === qp) ? qp : "";
-        if (!userId && (preferred || list[0]?.id)) setUserId(preferred || list[0].id);
+        if (sess?.is_admin && preferred) setUserId(preferred);
       } catch (e) {
         setError(e?.message || "Failed to load users.");
       } finally {
         setLoadingUsers(false);
       }
     };
-    loadUsers();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    loadInitial();
   }, []);
 
   const loadTasks = async () => {
@@ -228,8 +258,8 @@ export default function MyTasksPage() {
     setError("");
     try {
       const params = new URLSearchParams({
-        sortBy: sortBy,
-        sortOrder: sortOrder,
+        sortBy: "created_at",
+        sortOrder: "desc",
       });
       if (userId) {
         params.set("userId", userId);
@@ -248,26 +278,10 @@ export default function MyTasksPage() {
   };
 
   useEffect(() => {
+    if (loadingUsers) return;
     loadTasks();
-  }, [sortBy, sortOrder, userId]);
-
-  useEffect(() => {
-    const loadCampaigns = async () => {
-      try {
-        const res = await fetch("/api/campaigns");
-        const data = await res.json();
-        if (!res.ok || data?.error) return;
-        const map = {};
-        (data.campaigns || []).forEach((c) => {
-          if (c?.id) map[c.id] = c;
-        });
-        setCampaignsById(map);
-      } catch (_) {
-        // ignore campaign lookup failures
-      }
-    };
-    loadCampaigns();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId, loadingUsers]);
 
   const tasksFiltered = useMemo(() => {
     const q = String(search || "").trim().toLowerCase();
@@ -287,7 +301,8 @@ export default function MyTasksPage() {
     // }
 
     if (activeFilter === "My Tasks") {
-      list = list.filter((t) => (userId ? t.assignee_id === userId : false));
+      const targetId = userId || sessionUser?.id || "";
+      list = list.filter((t) => (targetId ? t.assignee_id === targetId : false));
     } else if (activeFilter === "Today's Tasks") {
       const todayStr = ymd(today);
       list = list.filter((t) => t.due_date === todayStr || String(t.created_at || "").startsWith(todayStr));
@@ -307,9 +322,42 @@ export default function MyTasksPage() {
       list = list.filter((t) => String(t.title || "").toLowerCase().includes(q));
     }
 
-    // Don't sort here - data is already sorted from API
-    return list;
-  }, [tasks, activeFilter, search, userId]);
+    const PRIORITY_RANK = { Low: 1, Medium: 2, High: 3, Urgent: 4 };
+    const STATUS_RANK = { "To Do": 1, "In Progress": 2, Done: 3 };
+    const usersById = new Map(users.map((u) => [u.id, u.name || ""]));
+
+    return [...list].sort((a, b) => {
+      let cmp = 0;
+      if (sortBy === "auto_number") {
+        cmp = String(a.auto_number || "").localeCompare(String(b.auto_number || ""), undefined, { numeric: true, sensitivity: "base" });
+      } else if (sortBy === "title") {
+        cmp = String(a.title || "").localeCompare(String(b.title || ""), undefined, { sensitivity: "base" });
+      } else if (sortBy === "status") {
+        cmp = (STATUS_RANK[a.status] || 0) - (STATUS_RANK[b.status] || 0);
+      } else if (sortBy === "task_type") {
+        cmp = String(a.task_type || "").localeCompare(String(b.task_type || ""), undefined, { sensitivity: "base" });
+      } else if (sortBy === "assignee") {
+        const na = usersById.get(a.assignee_id) || "Unassigned";
+        const nb = usersById.get(b.assignee_id) || "Unassigned";
+        cmp = na.localeCompare(nb, undefined, { sensitivity: "base" });
+      } else if (sortBy === "priority") {
+        cmp = (PRIORITY_RANK[a.priority] || 0) - (PRIORITY_RANK[b.priority] || 0);
+      } else if (sortBy === "due_date") {
+        const da = a.due_date ? Date.parse(a.due_date) || 0 : Number.MAX_SAFE_INTEGER;
+        const db = b.due_date ? Date.parse(b.due_date) || 0 : Number.MAX_SAFE_INTEGER;
+        cmp = da - db;
+      } else if (sortBy === "campaign") {
+        const ca = (a.campaign_id ? campaignsById[a.campaign_id]?.name : "") || "";
+        const cb = (b.campaign_id ? campaignsById[b.campaign_id]?.name : "") || "";
+        cmp = ca.localeCompare(cb, undefined, { sensitivity: "base" });
+      } else {
+        const ta = Date.parse(a.created_at || "") || 0;
+        const tb = Date.parse(b.created_at || "") || 0;
+        cmp = ta - tb;
+      }
+      return sortOrder === "asc" ? cmp : -cmp;
+    });
+  }, [tasks, activeFilter, search, userId, sessionUser?.id, users, campaignsById, sortBy, sortOrder]);
 
 
   // Keep selection in sync with currently loaded tasks
@@ -365,7 +413,11 @@ export default function MyTasksPage() {
       });
       const data = await res.json();
       if (!res.ok || data?.error) throw new Error(data?.error || "Failed to update task.");
-      setTasks((prev) => prev.map((t) => (t.id === taskId ? data.task : t)));
+      setTasks((prev) =>
+        prev.map((t) =>
+          t.id === taskId ? { ...data.task, auto_number: data.task?.auto_number || t.auto_number } : t
+        )
+      );
       setSuccess("Task updated.");
 
       const currentUserId = await getCurrentUserId();
@@ -405,39 +457,18 @@ export default function MyTasksPage() {
     router.push(`/tasks/${encodeURIComponent(t.id)}?returnTo=${encodeURIComponent(returnTo)}`);
   };
 
-  const deleteTask = async (taskId) => {
+  const deleteTask = (taskId) => {
     if (!taskId) {
       setError("This task is missing an id (cannot delete).");
       return;
     }
-    const ok = window.confirm("Delete this task?");
-    if (!ok) return;
-    setError("");
-    setSuccess("");
-    try {
-      const taskToDelete = tasks.find((t) => t.id === taskId);
-      const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}`, { method: "DELETE" });
-      const data = await res.json();
-      if (!res.ok || data?.error) throw new Error(data?.error || "Failed to delete task.");
-      setTasks((prev) => prev.filter((t) => t.id !== taskId));
-      setSuccess("Task deleted.");
-
-      const currentUserId = await getCurrentUserId();
-      fetch("/api/audit", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          user_id: currentUserId || "anonymous",
-          event_type: "action",
-          page_name: "My Tasks",
-          action_name: "Deleted Task",
-          details: `Deleted task "${taskToDelete?.title || taskId}"`,
-          session_id: getCurrentSessionId(),
-        }),
-      }).catch(() => {});
-    } catch (e) {
-      setError(e?.message || "Failed to delete task.");
-    }
+    const taskToDelete = tasks.find((t) => t.id === taskId);
+    setConfirmState({
+      mode: "single",
+      taskId,
+      title: "Delete Task",
+      message: `Delete "${taskToDelete?.title || "this task"}"? This action cannot be undone.`,
+    });
   };
 
   const toggleSelected = (taskId, checked) => {
@@ -459,55 +490,134 @@ export default function MyTasksPage() {
     });
   };
 
-  const deleteSelected = async () => {
+  const handleExport = () => {
+    const source = selectedIds.size > 0 ? tasksFiltered.filter((t) => selectedIds.has(t.id)) : tasksFiltered;
+    if (!source.length) return;
+    downloadCsvFile({
+      filename: `tasks-${new Date().toISOString().slice(0, 10)}.csv`,
+      headers: [
+        "Task No.",
+        "Task Title",
+        "Milestone",
+        "Created Date",
+        "Status",
+        "Task Type",
+        "Assignee",
+        "Priority",
+        "Due Date",
+        "Campaign",
+      ],
+      rows: source.map((t) => {
+        const assignee = t.assignee_id ? users.find((u) => u.id === t.assignee_id) : null;
+        const camp = t.campaign_id ? campaignsById[t.campaign_id] : null;
+        return [
+          t.auto_number || "TSK-001",
+          t.title || "",
+          t.milestone_name || "-",
+          formatDatePretty(t.created_at),
+          t.status || "To Do",
+          t.task_type || "-",
+          assignee?.name || "Unassigned",
+          t.priority || "Medium",
+          formatDateOnly(t.due_date),
+          camp?.name || "-",
+        ];
+      }),
+    });
+  };
+
+  const deleteSelected = () => {
     const ids = Array.from(selectedIds || []);
     if (ids.length === 0) return;
-    const ok = window.confirm(`Delete ${ids.length} selected task${ids.length === 1 ? "" : "s"}?`);
-    if (!ok) return;
+    setConfirmState({
+      mode: "bulk",
+      ids,
+      title: "Delete Selected Tasks",
+      message: `Delete ${ids.length} selected task${ids.length === 1 ? "" : "s"}? This action cannot be undone.`,
+    });
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!confirmState) return;
+    setDeleting(true);
     setError("");
     setSuccess("");
     try {
-      const res = await fetch("/api/tasks/bulk-delete", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ids }),
-      });
-      const data = await res.json();
-      if (!res.ok || data?.error) throw new Error(data?.error || "Failed to delete selected tasks.");
-      setTasks((prev) => prev.filter((t) => !selectedIds.has(t.id)));
-      setSelectedIds(new Set());
-      setSuccess(`Deleted ${data?.deletedCount ?? ids.length} task${(data?.deletedCount ?? ids.length) === 1 ? "" : "s"}.`);
+      if (confirmState.mode === "single" && confirmState.taskId) {
+        const taskId = confirmState.taskId;
+        const taskToDelete = tasks.find((t) => t.id === taskId);
+        const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}`, { method: "DELETE" });
+        const data = await res.json();
+        if (!res.ok || data?.error) throw new Error(data?.error || "Failed to delete task.");
+        setTasks((prev) => prev.filter((t) => t.id !== taskId));
+        setSuccess("Task deleted.");
+
+        const currentUserId = await getCurrentUserId();
+        fetch("/api/audit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            user_id: currentUserId || "anonymous",
+            event_type: "action",
+            page_name: "My Tasks",
+            action_name: "Deleted Task",
+            details: `Deleted task "${taskToDelete?.title || taskId}"`,
+            session_id: getCurrentSessionId(),
+          }),
+        }).catch(() => {});
+      } else if (confirmState.mode === "bulk" && confirmState.ids?.length) {
+        const ids = confirmState.ids;
+        const res = await fetch("/api/tasks/bulk-delete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ids }),
+        });
+        const data = await res.json();
+        if (!res.ok || data?.error) throw new Error(data?.error || "Failed to delete selected tasks.");
+        setTasks((prev) => prev.filter((t) => !selectedIds.has(t.id)));
+        setSelectedIds(new Set());
+        setSuccess(`Deleted ${data?.deletedCount ?? ids.length} task${(data?.deletedCount ?? ids.length) === 1 ? "" : "s"}.`);
+      }
+      setConfirmState(null);
     } catch (e) {
-      setError(e?.message || "Failed to delete selected tasks.");
+      setError(e?.message || "Failed to delete task.");
+      setConfirmState(null);
+    } finally {
+      setDeleting(false);
     }
   };
 
   return (
-    <main className="space-y-6 p-6">
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h1 className="text-lg font-semibold text-slate-900">My Tasks</h1>
-        <p className="mt-1 text-sm text-slate-500">Professional list view with filters and task detail navigation.</p>
-
-        {error ? (
-          <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-            {error}
+    <main className="min-h-full space-y-2.5 bg-[#f3f3f3] p-2.5 sm:p-3">
+      <section className="rounded-lg border border-[#dddbda] bg-white px-3 py-2 shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#0176d3] text-white">
+              <ClipboardList size={15} />
+            </div>
+            <div className="flex items-baseline gap-2">
+              <h1 className="text-sm font-bold text-[#032d60]">Task</h1>
+              <span className="text-[11px] font-medium text-[#706e6b]">({tasksFiltered.length})</span>
+            </div>
           </div>
-        ) : null}
-        {success ? (
-          <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
-            {success}
-          </div>
-        ) : null}
 
-        <div className="mt-4 flex flex-wrap items-end justify-between gap-3">
-          <div className="max-w-md">
-            <label className="block text-sm font-medium text-slate-700">
-              Assignee (for “My Tasks” filter)
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="relative w-44 sm:w-52">
+              <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[#706e6b]" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search tasks..."
+                className="h-7 w-full rounded-md border border-[#c9c9c9] bg-white pl-8 pr-2.5 text-xs text-[#181818] outline-none transition focus:border-[#0176d3]"
+              />
+            </div>
+            {sessionUser?.is_admin ? (
               <select
                 value={userId}
                 onChange={(e) => setUserId(e.target.value)}
                 disabled={loadingUsers}
-                className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-100"
+                aria-label="Assignee filter"
+                className="h-7 rounded-md border border-[#c9c9c9] bg-white px-2 text-xs text-[#181818] outline-none focus:border-[#0176d3] disabled:bg-slate-100"
               >
                 <option value="">Select user…</option>
                 {users.map((u) => (
@@ -516,63 +626,45 @@ export default function MyTasksPage() {
                   </option>
                 ))}
               </select>
-            </label>
-          </div>
-
-          <div className="flex items-center gap-2 rounded-full border border-slate-300 bg-white p-1">
-            <button
-              onClick={() => setView("list")}
-              className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${
-                view === "list" ? "bg-blue-500 text-white" : "text-slate-700 hover:bg-slate-50"
-              }`}
-            >
-              List
-            </button>
-            <button
-              onClick={() => setView("kanban")}
-              className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${
-                view === "kanban" ? "bg-blue-500 text-white" : "text-slate-700 hover:bg-slate-50"
-              }`}
-            >
-              Kanban
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-base font-semibold text-slate-900">Tasks</p>
-          <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
+            ) : null}
+            <ViewModeToggle view={view} onChange={setView} />
+            <ExportButton
+              onClick={handleExport}
+              disabled={tasksFiltered.length === 0}
+              label={selectedIds.size ? `Export (${selectedIds.size})` : "Export"}
+            />
             <button
               type="button"
-              disabled={selectedIds.size === 0}
-              onClick={deleteSelected}
-              className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-              title={selectedIds.size ? `Delete ${selectedIds.size} selected` : "Select tasks to delete"}
+              onClick={() => setCreateTaskOpen(true)}
+              className="inline-flex h-8 items-center rounded-full bg-[#0176d3] px-3.5 text-xs font-semibold text-white transition hover:bg-[#014486]"
             >
-              <Trash2 size={16} />
-              Delete selected{selectedIds.size ? ` (${selectedIds.size})` : ""}
+              New
             </button>
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search tasks..."
-              className="w-full max-w-[260px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-              style={{ color: "#000000" }}
-            />
           </div>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center gap-2">
+        {error ? (
+          <div className="mt-2 rounded-md border border-red-200 bg-red-50 px-3 py-1.5 text-xs text-[#ba0517]">
+            {error}
+          </div>
+        ) : null}
+        {success ? (
+          <div className="mt-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs text-[#2e844a]">
+            {success}
+          </div>
+        ) : null}
+      </section>
+
+      <section className="overflow-hidden rounded-lg border border-[#dddbda] bg-white shadow-2xs">
+        <div className="flex items-center gap-1.5 overflow-x-auto border-b border-[#dddbda] bg-[#fafaf9] px-3 py-2 custom-sidebar-scroll">
           {FILTERS.map((f) => (
             <button
               key={`f-${f}`}
               onClick={() => setActiveFilter(f)}
-              className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+              className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
                 activeFilter === f
-                  ? "bg-slate-900 text-white"
-                  : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                  ? "bg-[#0176d3] text-white"
+                  : "border border-[#dddbda] bg-white text-[#444444] hover:bg-[#f3f3f3]"
               }`}
             >
               {f}
@@ -580,183 +672,182 @@ export default function MyTasksPage() {
           ))}
         </div>
 
-        {loadingTasks ? <div className="mt-3 text-sm text-slate-500">Loading...</div> : null}
-
-        {view === "list" ? (
-          <div className="mt-4 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-            <div className="overflow-x-auto">
-              <table className="min-w-[980px] w-full text-left text-sm">
-                <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-600">
+        {loadingTasks ? (
+          <div className="p-3">
+            <TableSkeleton rows={6} cols={8} />
+          </div>
+        ) : view === "list" ? (
+          <div className="overflow-x-auto bg-white">
+            <table className="salesforce-table min-w-[980px]">
+              <thead>
+                <tr>
+                  <th className="w-10 text-center">
+                    <input
+                      ref={selectAllRef}
+                      type="checkbox"
+                      checked={allVisibleSelected}
+                      onChange={(e) => toggleSelectAllVisible(e.target.checked)}
+                      onClick={(e) => e.stopPropagation()}
+                      className="h-3.5 w-3.5 rounded border-[#c9c9c9] text-[#0176d3]"
+                      aria-label="Select all visible tasks"
+                    />
+                  </th>
+                  <SortableHeader label="Task No." sortKey="auto_number" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                  <SortableHeader label="Task Title" sortKey="title" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                  <SortableHeader label="Created Date" sortKey="created_at" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                  <SortableHeader label="Status" sortKey="status" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                  <SortableHeader label="Task Type" sortKey="task_type" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                  <SortableHeader label="Assignee" sortKey="assignee" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                  <SortableHeader label="Priority" sortKey="priority" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                  <SortableHeader label="Due Date" sortKey="due_date" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                  <SortableHeader label="Campaign" sortKey="campaign" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                  <th className="text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {!loadingTasks && tasksFiltered.length === 0 ? (
                   <tr>
-                    <th className="px-4 py-3">
-                      <div className="flex items-center gap-2">
-                        <input
-                          ref={selectAllRef}
-                          type="checkbox"
-                          checked={allVisibleSelected}
-                          onChange={(e) => toggleSelectAllVisible(e.target.checked)}
-                          onClick={(e) => e.stopPropagation()}
-                          className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-200"
-                          aria-label="Select all visible tasks"
-                        />
-                        <span className="text-[11px] font-semibold tracking-wide">Select</span>
-                      </div>
-                    </th>
-                    <th className="px-4 py-3">Title</th>
-                    <th className="px-4 py-3">Task Type</th>
-                    <th className="px-4 py-3">Assignee</th>
-                    <th className="px-4 py-3">Priority</th>
-                    <th className="px-4 py-3">Status</th>
-                    {/* <th className="px-4 py-3">Due Date</th> */}
-                    <SortableHeader 
-                      label="Due Date" 
-                      sortKey="due_date" 
-                      sortBy={sortBy} 
-                      sortOrder={sortOrder} 
-                      onSort={onSort} 
-                    />
-                    <th className="px-4 py-3">Campaign</th>
-                    {/* <th className="px-4 py-3">Created Date</th> */}
-                    <SortableHeader 
-                      label="Created Date" 
-                      sortKey="created_at" 
-                      sortBy={sortBy} 
-                      sortOrder={sortOrder} 
-                      onSort={onSort} 
-                    />
-
-                    <th className="px-4 py-3">Actions</th>
+                    <td colSpan={11} className="px-4 py-6 text-center text-xs text-[#706e6b]">
+                      No tasks found
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200">
-                  {!loadingTasks && tasksFiltered.length === 0 ? (
-                    <tr>
-                      <td colSpan={10} className="px-4 py-6 text-center text-slate-500">
-                        No tasks found
-                      </td>
-                    </tr>
-                  ) : (
-                    tasksFiltered.map((t) => {
-                      const assignee = t.assignee_id ? users.find((u) => u.id === t.assignee_id) : null;
-                      const camp = t.campaign_id ? campaignsById[t.campaign_id] : null;
-                      const overdue = isPastDue(t.due_date) && t.status !== "Done";
-                      const checked = selectedIds.has(t.id);
-                      return (
-                        <tr
-                          key={`row-${t.id}`}
-                          className="cursor-pointer hover:bg-slate-50"
-                          onClick={() => {
-                            if (!t?.id) {
-                              setError("This task is missing an id (cannot open).");
-                              return;
-                            }
-                            openTaskDetail(t);
-                          }}
+                ) : (
+                  tasksFiltered.map((t) => {
+                    const assignee = t.assignee_id ? users.find((u) => u.id === t.assignee_id) : null;
+                    const camp = t.campaign_id ? campaignsById[t.campaign_id] : null;
+                    const overdue = isPastDue(t.due_date) && t.status !== "Done";
+                    const checked = selectedIds.has(t.id);
+                    const detailHref = `/tasks/${encodeURIComponent(t.id)}?returnTo=${encodeURIComponent("/my-tasks")}`;
+                    return (
+                      <tr
+                        key={`row-${t.id}`}
+                      >
+                        <td className="w-10 text-center" onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => toggleSelected(t.id, e.target.checked)}
+                            className="h-3.5 w-3.5 rounded border-[#c9c9c9] text-[#0176d3]"
+                            aria-label={`Select task ${t.title || ""}`}
+                          />
+                        </td>
+                        <td
+                          onClick={(e) => e.stopPropagation()}
+                          className="whitespace-nowrap"
                         >
-                          <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) => toggleSelected(t.id, e.target.checked)}
-                              className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-200"
-                              aria-label={`Select task ${t.title || ""}`}
-                            />
-                          </td>
-                          <td className="px-4 py-3">
-                            <div className="max-w-[360px]">
-                              <div className="truncate font-semibold text-slate-900" title={t.title || ""}>
-                                {t.title}
+                          <Link
+                            href={detailHref}
+                            onClick={() => openTaskDetail(t)}
+                            className="inline-block rounded bg-[#eef4ff] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#0176d3] hover:underline"
+                          >
+                            {t.auto_number || "TSK-001"}
+                          </Link>
+                        </td>
+                        <td onClick={(e) => e.stopPropagation()}>
+                          <div className="max-w-[300px]">
+                            <Link
+                              href={detailHref}
+                              onClick={() => openTaskDetail(t)}
+                              className="block truncate font-semibold text-[#0176d3] hover:underline"
+                              title={t.title || ""}
+                            >
+                              {t.title}
+                            </Link>
+                            {t.milestone_name ? (
+                              <div className="truncate text-[11px] text-[#706e6b]" title={t.milestone_name}>
+                                Milestone: {t.milestone_name}
                               </div>
-                              {t.milestone_name ? (
-                                <div className="truncate text-xs text-slate-500" title={t.milestone_name}>
-                                  Milestone: {t.milestone_name}
-                                </div>
-                              ) : null}
-                            </div>
-                          </td>
-                          <td className="px-4 py-3">
-                            <span className="inline-flex rounded-full border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700">
-                              {t.task_type || "-"}
-                            </span>
-                          </td>
-                          <td className="px-4 py-3 text-slate-700">
-                            <div className="flex items-center gap-2">
-                              <Avatar name={assignee?.name || "Unassigned"} imageUrl={assignee?.avatar} size="sm" />
-                              <span>{assignee?.name || "Unassigned"}</span>
-                            </div>
-                          </td>
-                          <td className="px-4 py-3">
-                            <span
-                              className={`inline-flex rounded-full border px-2.5 py-1 text-xs font-semibold ${
-                                PRIORITY_STYLES[t.priority] || PRIORITY_STYLES.Medium
-                              }`}
+                            ) : null}
+                          </div>
+                        </td>
+                        <td className="whitespace-nowrap text-xs text-[#444444]">
+                          {formatDatePretty(t.created_at)}
+                        </td>
+                        <td>
+                          <span
+                            className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                              STATUS_STYLES[t.status] || STATUS_STYLES["To Do"]
+                            }`}
+                          >
+                            {t.status || "To Do"}
+                          </span>
+                        </td>
+                        <td>
+                          <span className="inline-flex whitespace-nowrap rounded-full border border-[#dddbda] bg-white px-2 py-0.5 text-[11px] font-medium text-[#444444]">
+                            {t.task_type || "-"}
+                          </span>
+                        </td>
+                        <td className="whitespace-nowrap text-xs text-[#444444]">
+                          <div className="flex items-center gap-1.5">
+                            <Avatar name={assignee?.name || "Unassigned"} imageUrl={assignee?.avatar} size="sm" />
+                            <span>{assignee?.name || "Unassigned"}</span>
+                          </div>
+                        </td>
+                        <td>
+                          <span
+                            className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                              PRIORITY_STYLES[t.priority] || PRIORITY_STYLES.Medium
+                            }`}
+                          >
+                            {t.priority || "Medium"}
+                          </span>
+                        </td>
+                        <td className={`whitespace-nowrap text-xs ${overdue ? "font-semibold text-[#ba0517]" : "text-[#444444]"}`}>
+                          {t.due_date ? formatDateOnly(t.due_date) : "-"}
+                        </td>
+                        <td onClick={(e) => e.stopPropagation()}>
+                          {camp?.name ? (
+                            <Link
+                              href={`/campaigns/${t.campaign_id}`}
+                              className="line-clamp-2 max-w-[200px] text-xs font-semibold text-[#0176d3] hover:underline"
                             >
-                              {t.priority || "Medium"}
-                            </span>
-                          </td>
-                          <td className="px-4 py-3">
-                            <span
-                              className={`inline-flex rounded-full border px-2.5 py-1 text-xs font-semibold ${
-                                STATUS_STYLES[t.status] || STATUS_STYLES["To Do"]
-                              }`}
-                            >
-                              {t.status || "To Do"}
-                            </span>
-                          </td>
-                          <td className={`px-4 py-3 ${overdue ? "font-semibold text-red-700" : "text-slate-700"}`}>
-                            {t.due_date ? formatDateOnly(t.due_date) : "-"}
-                          </td>
-                          <td className="px-4 py-3">
-                            {camp?.name ? (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  router.push(`/campaigns/${t.campaign_id}`);
-                                }}
-                                className="font-semibold text-blue-600 hover:underline"
-                              >
-                                {camp.name}
-                              </button>
-                            ) : (
-                              <span className="text-slate-500">-</span>
-                            )}
-                          </td>
-                          <td className="px-4 py-3 text-slate-700">{formatDatePretty(t.created_at)}</td>
-                          <td className="px-4 py-3">
-                            <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-                              <button
-                                type="button"
-                                onClick={() => openTaskDetail(t)}
-                                className="rounded-lg border border-slate-300 bg-white p-2 text-slate-700 hover:bg-slate-50"
-                                title="Edit"
-                              >
-                                <Pencil size={16} />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => deleteTask(t.id)}
-                                className="rounded-lg border border-slate-300 bg-white p-2 text-slate-700 hover:bg-slate-50"
-                                title="Delete"
-                              >
-                                <Trash2 size={16} />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
+                              {camp.name}
+                            </Link>
+                          ) : (
+                            <span className="text-xs text-[#706e6b]">-</span>
+                          )}
+                        </td>
+                        <td className="text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (openActionMenu?.task?.id === t.id) {
+                                setOpenActionMenu(null);
+                                return;
+                              }
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              setOpenActionMenu({
+                                task: t,
+                                top: rect.bottom + 4,
+                                right: Math.max(8, window.innerWidth - rect.right),
+                              });
+                            }}
+                            aria-haspopup="menu"
+                            aria-expanded={openActionMenu?.task?.id === t.id}
+                            className="inline-flex items-center gap-1 rounded-md border border-[#dddbda] bg-white px-2 py-1 text-xs font-medium text-[#181818] transition hover:border-[#0176d3] hover:bg-[#f3f3f3]"
+                          >
+                            <span>Action</span>
+                            <ChevronDown size={12} className="text-[#706e6b]" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
           </div>
         ) : (
-          <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-2.5 p-3 lg:grid-cols-3">
             {Object.entries(byStatus).map(([status, list]) => (
-              <div key={status} className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
-                <p className="px-1 pb-2 text-sm font-semibold text-slate-900">{status}</p>
+              <div key={status} className="rounded-lg border border-[#dddbda] bg-[#f3f3f3] p-2.5">
+                <div className="mb-2 flex items-center justify-between border-b border-[#dddbda] pb-1.5 px-1">
+                  <p className="text-xs font-bold uppercase tracking-wider text-[#032d60]">{status}</p>
+                  <span className="rounded-full border border-[#dddbda] bg-white px-2 py-0.5 text-[11px] font-bold text-[#0176d3]">
+                    {list.length}
+                  </span>
+                </div>
                 <div className="space-y-2">
                   {list.map((t) => {
                     const assignee = t.assignee_id ? users.find((u) => u.id === t.assignee_id) : null;
@@ -772,75 +863,88 @@ export default function MyTasksPage() {
                           }
                           openTaskDetail(t);
                         }}
-                        className="cursor-pointer rounded-2xl border border-slate-200 bg-white p-3 shadow-sm hover:bg-slate-50"
+                        className="cursor-pointer rounded-md border border-[#dddbda] bg-white p-3 shadow-2xs hover:border-[#0176d3]"
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <p className="text-sm font-semibold text-slate-900">{t.title}</p>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              deleteTask(t?.id);
-                            }}
-                            className="rounded-lg border border-slate-300 bg-white p-1.5 text-slate-700 hover:bg-slate-50"
-                            title="Delete"
+                          <Link
+                            href={`/tasks/${encodeURIComponent(t.id)}`}
+                            onClick={(e) => e.stopPropagation()}
+                            className="text-xs font-semibold text-[#0176d3] hover:underline"
                           >
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
-
-                        <div className="mt-2 flex flex-wrap gap-2">
-                          <span
-                            className={`inline-flex rounded-full border px-2.5 py-1 text-xs font-semibold ${
-                              PRIORITY_STYLES[t.priority] || PRIORITY_STYLES.Medium
-                            }`}
-                          >
-                            {t.priority || "Medium"}
-                          </span>
-                          <span className="inline-flex rounded-full border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-700">
-                            {t.task_type || "-"}
-                          </span>
-                          <span className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-700">
-                            <Avatar name={assignee?.name || "Unassigned"} imageUrl={assignee?.avatar} size="sm" />
-                            {assignee?.name || "Unassigned"}
-                          </span>
-                          {t.milestone_name ? (
-                            <span className="inline-flex rounded-full border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-700">
-                              {t.milestone_name}
-                            </span>
-                          ) : null}
-                          {t.due_date ? (
-                            <span
-                              className={`inline-flex rounded-full border border-slate-300 bg-white px-2.5 py-1 text-xs ${
-                                overdue ? "font-semibold text-red-700" : "text-slate-700"
-                              }`}
+                            {t.title}
+                          </Link>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <Link
+                              href={`/tasks/${encodeURIComponent(t.id)}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openTaskDetail(t);
+                              }}
+                              className="rounded bg-[#eef4ff] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#0176d3] hover:underline"
                             >
-                              Due {formatDatePretty(t.due_date)}
-                            </span>
-                          ) : null}
-                        </div>
-
-                        <div className="mt-2 text-xs text-slate-600">
-                          Campaign:{" "}
-                          {camp?.name ? (
+                              {t.auto_number || "TSK-001"}
+                            </Link>
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
-                                router.push(`/campaigns/${t.campaign_id}`);
+                                deleteTask(t?.id);
                               }}
-                              className="font-semibold text-blue-600 hover:underline"
+                              className="rounded border border-[#dddbda] bg-white p-1 text-[#ba0517] hover:bg-red-50"
+                              title="Delete"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        </div>
+
+                        <p className="mt-1 text-[11px] text-[#706e6b]">
+                          Created: {formatDatePretty(t.created_at)}
+                        </p>
+
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          <span
+                            className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                              PRIORITY_STYLES[t.priority] || PRIORITY_STYLES.Medium
+                            }`}
+                          >
+                            {t.priority || "Medium"}
+                          </span>
+                          <span className="inline-flex rounded-full border border-[#dddbda] bg-white px-2 py-0.5 text-[11px] text-[#444444]">
+                            {t.task_type || "-"}
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded-full border border-[#dddbda] bg-white px-2 py-0.5 text-[11px] text-[#444444]">
+                            <Avatar name={assignee?.name || "Unassigned"} imageUrl={assignee?.avatar} size="sm" />
+                            {assignee?.name || "Unassigned"}
+                          </span>
+                          {t.due_date ? (
+                            <span
+                              className={`inline-flex rounded-full border border-[#dddbda] bg-white px-2 py-0.5 text-[11px] ${
+                                overdue ? "font-semibold text-[#ba0517]" : "text-[#444444]"
+                              }`}
+                            >
+                              Due {formatDateOnly(t.due_date)}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <div className="mt-2 text-[11px] text-[#444444]">
+                          Campaign:{" "}
+                          {camp?.name ? (
+                            <Link
+                              href={`/campaigns/${t.campaign_id}`}
+                              onClick={(e) => e.stopPropagation()}
+                              className="font-semibold text-[#0176d3] hover:underline"
                             >
                               {camp.name}
-                            </button>
+                            </Link>
                           ) : (
                             <span>-</span>
                           )}
                         </div>
 
-                        <div className="mt-3">
+                        <div className="mt-2.5">
                           <StatusPipeline
                             value={t.status || "To Do"}
                             onChange={(next) => updateStatus(t.id, next)}
@@ -852,7 +956,7 @@ export default function MyTasksPage() {
                     );
                   })}
                   {list.length === 0 ? (
-                    <div className="rounded-xl border border-dashed border-slate-300 bg-white p-3 text-sm text-slate-500">
+                    <div className="rounded-md border border-dashed border-[#dddbda] bg-white p-3 text-center text-xs text-[#706e6b]">
                       No tasks
                     </div>
                   ) : null}
@@ -862,6 +966,101 @@ export default function MyTasksPage() {
           </div>
         )}
       </section>
+
+      {openActionMenu?.task ? (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{
+            top:
+              typeof window !== "undefined"
+                ? Math.min(openActionMenu.top, window.innerHeight - 130)
+                : openActionMenu.top,
+            right: openActionMenu.right,
+          }}
+          className="fixed z-[80] w-36 rounded-md border border-[#dddbda] bg-white py-1 shadow-lg"
+          role="menu"
+          aria-label="Task actions"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = openActionMenu.task;
+              setOpenActionMenu(null);
+              if (!target?.id) {
+                setError("This task is missing an id (cannot open).");
+                return;
+              }
+              openTaskDetail(target);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs font-medium text-[#181818] hover:bg-[#f3f3f3]"
+          >
+            <Eye size={13} className="text-[#706e6b]" />
+            <span>View</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = openActionMenu.task;
+              setOpenActionMenu(null);
+              if (!target?.id) {
+                setError("This task is missing an id (cannot open).");
+                return;
+              }
+              openTaskDetail(target);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs font-medium text-[#181818] hover:bg-[#f3f3f3]"
+          >
+            <Pencil size={13} className="text-[#0176d3]" />
+            <span>Edit</span>
+          </button>
+          <div className="my-1 border-t border-[#ecebea]" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const targetId = openActionMenu.task?.id;
+              setOpenActionMenu(null);
+              deleteTask(targetId);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs font-medium text-[#ba0517] hover:bg-red-50"
+          >
+            <Trash2 size={13} />
+            <span>Delete</span>
+          </button>
+        </div>
+      ) : null}
+
+      <ConfirmDialog
+        open={Boolean(confirmState)}
+        title={confirmState?.title}
+        message={confirmState?.message}
+        confirmLabel="Delete"
+        loading={deleting}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => {
+          if (!deleting) setConfirmState(null);
+        }}
+      />
+
+      <SelectionActionBar
+        count={selectedVisibleCount}
+        deleting={deleting}
+        onDeleteSelected={deleteSelected}
+      />
+
+      <CreateTaskModal
+        open={createTaskOpen}
+        onClose={() => setCreateTaskOpen(false)}
+        campaigns={Object.values(campaignsById)}
+        users={users}
+        onCreated={async (_, createdList) => {
+          await loadTasks();
+          const count = Array.isArray(createdList) ? createdList.length : 1;
+          setSuccess(`Created ${count} task${count === 1 ? "" : "s"}.`);
+        }}
+      />
     </main>
   );
 }

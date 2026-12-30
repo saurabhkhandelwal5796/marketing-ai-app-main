@@ -7,9 +7,16 @@ function getBaseUrl() {
   return String(process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000").replace(/\/+$/, "");
 }
 
+function resolveSafeReturnPath(raw) {
+  const val = String(raw || "").trim();
+  if (val.startsWith("/") && !val.startsWith("//")) return val;
+  return "/create-post";
+}
+
 export async function GET(req) {
   const store = await cookies();
   const provider = String(store.get("oauth_provider")?.value || "").toLowerCase();
+  const returnTo = resolveSafeReturnPath(store.get("oauth_return_to")?.value);
   
   try {
     const session = await getSessionFromCookies();
@@ -21,7 +28,7 @@ export async function GET(req) {
     const savedState = String(store.get("oauth_state")?.value || "");
 
     if (!code || !state || !savedState || state !== savedState) {
-      return NextResponse.redirect(`${getBaseUrl()}/create-post?error=state_error`);
+      return NextResponse.redirect(`${getBaseUrl()}${returnTo}?error=state_error&provider=${provider}`);
     }
 
     let accessToken = null;
@@ -202,15 +209,17 @@ export async function GET(req) {
       throw new Error(`Database save error: ${dbError.message}`);
     }
 
-    const res = NextResponse.redirect(`${getBaseUrl()}/create-post?connected=${provider}`);
+    const res = NextResponse.redirect(`${getBaseUrl()}${returnTo}?connected=${provider}`);
     res.cookies.set("oauth_state", "", { maxAge: 0, path: "/" });
     res.cookies.set("oauth_provider", "", { maxAge: 0, path: "/" });
+    res.cookies.set("oauth_return_to", "", { maxAge: 0, path: "/" });
     return res;
   } catch (e) {
     console.error("OAuth callback error:", e);
-    const res = NextResponse.redirect(`${getBaseUrl()}/create-post?error=${encodeURIComponent(e.message || "auth_failed")}&provider=${provider}`);
+    const res = NextResponse.redirect(`${getBaseUrl()}${returnTo}?error=${encodeURIComponent(e.message || "auth_failed")}&provider=${provider}`);
     res.cookies.set("oauth_state", "", { maxAge: 0, path: "/" });
     res.cookies.set("oauth_provider", "", { maxAge: 0, path: "/" });
+    res.cookies.set("oauth_return_to", "", { maxAge: 0, path: "/" });
     return res;
   }
 }

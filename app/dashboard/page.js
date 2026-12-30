@@ -3,11 +3,13 @@
 import { useMemo, useState, useEffect } from "react";
 import dynamic from "next/dynamic";
 import { getCurrentSessionId, getCurrentUserId } from "../../lib/getCurrentUserId";
+import { getClientSession } from "../../lib/sessionClient";
+import DashboardHeader from "../../components/dashboard/DashboardHeader";
+import PrimaryKPIs from "../../components/dashboard/PrimaryKPIs";
+import CampaignTable from "../../components/dashboard/CampaignTable";
+import ObjectReportsPanel, { DashboardObjectNav } from "../../components/dashboard/ObjectReportsPanel";
 
-const DashboardHeader = dynamic(() => import("../../components/dashboard/DashboardHeader"));
-const PrimaryKPIs = dynamic(() => import("../../components/dashboard/PrimaryKPIs"));
-const CampaignTable = dynamic(() => import("../../components/dashboard/CampaignTable"));
-const DashboardCharts = dynamic(() => import("../../components/dashboard/DashboardCharts"));
+const DashboardCharts = dynamic(() => import("../../components/dashboard/DashboardCharts"), { ssr: false });
 
 const withinDays = (dateStr, days) => {
   if (days === "all") return true;
@@ -46,6 +48,8 @@ export default function DashboardPage() {
   const [milestones, setMilestones] = useState([]);
   const [loading, setLoading] = useState(true);
   const [days, setDays] = useState("30");
+  const [activeObjectTab, setActiveObjectTab] = useState("overview");
+  const [refreshNonce, setRefreshNonce] = useState(0);
   const [sessionUser, setSessionUser] = useState(null);
   const [sessionReady, setSessionReady] = useState(false);
 
@@ -53,10 +57,9 @@ export default function DashboardPage() {
     let mounted = true;
     (async () => {
       try {
-        const res = await fetch("/api/auth/session");
-        const data = await res.json();
+        const user = await getClientSession();
         if (!mounted) return;
-        setSessionUser(data?.user || null);
+        setSessionUser(user || null);
       } catch {
         if (mounted) setSessionUser(null);
       } finally {
@@ -70,6 +73,7 @@ export default function DashboardPage() {
 
   const refresh = async () => {
     setLoading(true);
+    setRefreshNonce((n) => n + 1);
     try {
       // const [logsRes, campRes, tasksRes] = await Promise.all([
       //   fetch("/api/campaign-logs?limit=500"),
@@ -191,24 +195,45 @@ export default function DashboardPage() {
   }, [scopedRows, filteredCampaigns, filteredTasks, filteredMilestones]);
 
   return (
-    <main className="space-y-6 px-4 py-8 md:px-8 bg-[#f8fafc] min-h-screen">
+    <main className="min-h-full space-y-2.5 bg-[#f3f3f3] p-2.5 sm:p-3">
       <DashboardHeader days={days} setDays={setDays} refresh={refresh} loading={loading} />
-      {!loading &&
-      sessionUser &&
-      !sessionUser.is_admin &&
-      scopedRows.length === 0 &&
-      filteredCampaigns.length === 0 &&
-      filteredTasks.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center shadow-sm">
-          <p className="text-base font-semibold text-slate-900">No data available for your account</p>
-          <p className="mt-1 text-sm text-slate-500">Once you create campaigns or get tasks assigned, your analytics will appear here.</p>
-        </div>
-      ) : null}
-      <PrimaryKPIs metrics={unifiedMetrics} loading={loading} />
-      <DashboardCharts rows={scopedRows} campaigns={filteredCampaigns} loading={loading} />
-      <div>
-        <CampaignTable rows={scopedRows} campaigns={filteredCampaigns} loading={loading} />
-      </div>
+      <DashboardObjectNav
+        activeTab={activeObjectTab}
+        onChange={setActiveObjectTab}
+        isAdmin={!!sessionUser?.is_admin}
+      />
+      {activeObjectTab === "overview" ? (
+        <>
+          {!loading &&
+          sessionUser &&
+          !sessionUser.is_admin &&
+          scopedRows.length === 0 &&
+          filteredCampaigns.length === 0 &&
+          filteredTasks.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-[#dddbda] bg-white p-4 text-center shadow-2xs">
+              <p className="text-xs font-semibold text-[#181818]">No data available for your account</p>
+              <p className="mt-0.5 text-[11px] text-[#706e6b]">Once you create campaigns or get tasks assigned, your analytics will appear here.</p>
+            </div>
+          ) : null}
+          <PrimaryKPIs metrics={unifiedMetrics} loading={loading} />
+          <DashboardCharts rows={scopedRows} campaigns={filteredCampaigns} loading={loading} />
+          <div>
+            <CampaignTable rows={scopedRows} campaigns={filteredCampaigns} loading={loading} />
+          </div>
+        </>
+      ) : (
+        <ObjectReportsPanel
+          activeTab={activeObjectTab}
+          campaigns={filteredCampaigns}
+          milestones={filteredMilestones}
+          tasks={filteredTasks}
+          rows={scopedRows}
+          metrics={unifiedMetrics}
+          loading={loading}
+          isAdmin={!!sessionUser?.is_admin}
+          refreshNonce={refreshNonce}
+        />
+      )}
     </main>
   );
 }
