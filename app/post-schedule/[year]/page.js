@@ -97,7 +97,6 @@ export default function SocialMediaPostYearMonthsPage() {
         "Scheduled",
         "Tasks",
         "No Post (Past)",
-        "Unscheduled (Future)",
         "Covered Days",
         "Total Days",
         "Status",
@@ -109,7 +108,6 @@ export default function SocialMediaPostYearMonthsPage() {
         m.scheduledCount,
         m.tasksCount,
         m.missingPastDays,
-        m.unscheduledFutureDays,
         m.coveredDays,
         m.totalDays,
         m.status,
@@ -172,7 +170,7 @@ export default function SocialMediaPostYearMonthsPage() {
       <section className="overflow-hidden rounded-lg border border-[#dddbda] bg-white shadow-2xs">
         {loading ? (
           <div className="p-3">
-            <TableSkeleton rows={6} cols={9} />
+            <TableSkeleton rows={6} cols={8} />
           </div>
         ) : filteredMonths.length === 0 ? (
           <div className="m-3 rounded-md border border-dashed border-[#dddbda] bg-[#fafaf9] p-6 text-center text-xs text-[#706e6b]">
@@ -189,7 +187,6 @@ export default function SocialMediaPostYearMonthsPage() {
                   <SortableHeader label="Scheduled" sortKey="scheduledCount" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
                   <SortableHeader label="Tasks" sortKey="tasksCount" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
                   <SortableHeader label="No Post (Past)" sortKey="missingPastDays" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
-                  <SortableHeader label="Unscheduled (Future)" sortKey="unscheduledFutureDays" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
                   <SortableHeader label="Coverage" sortKey="coveragePct" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
                   <SortableHeader label="Status" sortKey="status" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
                 </tr>
@@ -228,15 +225,6 @@ export default function SocialMediaPostYearMonthsPage() {
                         {row.missingPastDays > 0 ? (
                           <span className="inline-flex rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
                             {row.missingPastDays}d missing
-                          </span>
-                        ) : (
-                          <span className="text-xs text-[#706e6b]">0</span>
-                        )}
-                      </td>
-                      <td>
-                        {row.unscheduledFutureDays > 0 ? (
-                          <span className="inline-flex rounded-full border border-dashed border-[#0176d3]/60 bg-[#eef4ff] px-2 py-0.5 text-[11px] font-semibold text-[#0176d3]">
-                            {row.unscheduledFutureDays}d open
                           </span>
                         ) : (
                           <span className="text-xs text-[#706e6b]">0</span>
