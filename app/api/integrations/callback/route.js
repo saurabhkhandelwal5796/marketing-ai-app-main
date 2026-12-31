@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { exchangeInstagramCode } from "../../../../lib/instagram";
+import { exchangeInstagramCode, instagramConfigId, InstagramSetupError } from "../../../../lib/instagram";
 import { cookies } from "next/headers";
 import { getSessionFromCookies } from "../../../../lib/authSession";
 import { getSupabaseServerClient } from "../../../../lib/supabaseServer";
@@ -95,7 +95,14 @@ export async function GET(req) {
       }
     } 
     else if (provider === "instagram") {
-      account = await exchangeInstagramCode(code, redirectUri);
+      if ((ctx.configId || "") !== instagramConfigId()) return finish("Instagram login settings changed. Please connect again.");
+      account = await exchangeInstagramCode(code, redirectUri, ctx.configId);
+      if (!ctx.configId) {
+        // Older schemas have no login mode. Clear it when switching back from Unified Login.
+        const { data } = await getSupabaseServerClient().from("connected_accounts")
+          .select("*").eq("user_id", session.id).eq("provider", "instagram").maybeSingle();
+        if (data?.instagram_config_id) account.instagram_config_id = null;
+      }
       accessToken = account.access_token;
       displayName = account.display_name;
     }
@@ -198,11 +205,15 @@ export async function GET(req) {
       }, { onConflict: "user_id,provider" });
 
     if (dbError) {
+      if (provider === "instagram" && dbError.message?.includes("instagram_config_id")) {
+        return finish("Run the updated supabase/platform_integration.sql migration and reconnect Instagram.");
+      }
       throw new Error(`Database save error: ${dbError.message}`);
     }
 
     return finish();
   } catch (e) {
+    if (e instanceof InstagramSetupError) return finish(e.message);
     return finish(provider === "instagram"
       ? "Instagram connection failed. Check the professional account, permissions and callback URL."
       : e.message || "auth_failed");

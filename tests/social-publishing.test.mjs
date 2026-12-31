@@ -89,7 +89,7 @@ test("Instagram login exchanges the short token and stores the professional acco
   const replies = [{ access_token: "short" }, { access_token: "long", expires_in: 5184000 },
     { user_id: "17892345678901234", username: "marketing" }];
   t.mock.method(globalThis, "fetch", async () => Response.json(replies.shift()));
-  const result = await exchangeInstagramCode("code", "https://example.org/api/integrations/callback");
+  const result = await exchangeInstagramCode("code", "https://example.org/api/integrations/callback", "");
   assert.equal(result.provider_user_id, "17892345678901234");
   assert.equal(result.display_name, "@marketing");
   assert.equal(result.access_token, "long");
@@ -213,4 +213,56 @@ test("expiring Instagram token is renewed only for the author", async t => {
   await store.reviewSocialPostApproval(db, item.id, { decision: "approve", reviewer });
   assert.equal(connection.access_token, "renewed");
   assert.equal(db.tables.connected_accounts[2].access_token, "li-token");
+});
+
+test("direct Instagram Login and Unified Login use different app configuration", async () => {
+  const { instagramLoginUrl } = await import("../lib/instagram.js");
+  const input = { clientId: "123", state: "one-time-state", redirectUri: "https://app.example/api/integrations/callback" };
+  const direct = instagramLoginUrl({ ...input, configId: "" });
+  assert.equal(direct.hostname, "www.instagram.com");
+  assert.match(direct.searchParams.get("scope"), /instagram_business_content_publish/);
+  assert.equal(direct.searchParams.has("config_id"), false);
+  const unified = instagramLoginUrl({ ...input, configId: "456" });
+  assert.equal(unified.hostname, "www.facebook.com");
+  assert.equal(unified.searchParams.get("config_id"), "456");
+  assert.equal(unified.searchParams.get("response_type"), "code");
+  assert.equal(unified.searchParams.get("override_default_response_type"), "true");
+  assert.equal(direct.searchParams.has("override_default_response_type"), false);
+  assert.equal(unified.searchParams.has("scope"), false);
+  assert.equal(unified.searchParams.get("state"), input.state);
+  assert.equal(unified.searchParams.get("redirect_uri"), input.redirectUri);
+  assert.equal(unified.searchParams.has("client_secret"), false);
+  assert.throws(() => instagramLoginUrl({ ...input, configId: "123" }), /configuration ID/);
+  assert.throws(() => instagramLoginUrl({ ...input, configId: "456", redirectUri: "http://localhost:3000" }), /HTTPS/);
+});
+
+test("Unified Login uses the assigned Instagram ID and the Meta graph for approved publishing", async t => {
+  const db = database();
+  const paths = [];
+  const replies = [{ access_token: "system-token" }, { data: [{ id: "987", username: "studio" }] },
+    { id: "container" }, { status_code: "FINISHED" }, { id: "post" }];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const target = new URL(url);
+    assert.equal(target.hostname, "graph.facebook.com");
+    if (paths.length) assert.equal(options.headers.Authorization, "Bearer system-token");
+    paths.push(target.pathname);
+    return Response.json(replies.shift());
+  });
+  const result = await exchangeInstagramCode("code", "https://app.example/api/integrations/callback", "456");
+  assert.equal(result.display_name, "@studio");
+  assert.equal(result.expires_at, null);
+  Object.assign(db.tables.connected_accounts[1], result);
+  const item = await store.createStandaloneApprovalPost(db, pending);
+  assert.equal(item.accountId, "987");
+  const approved = await store.reviewSocialPostApproval(db, item.id, { decision: "approve", reviewer });
+  assert.equal(approved.post.externalId, "post");
+  assert.deepEqual(paths.map(path => path.replace(/^\/v\d+\.0/, "")), [
+    "/oauth/access_token", "/me/assigned_instagram_accounts", "/987/media", "/container", "/987/media_publish",
+  ]);
+});
+
+test("Unified Login rejects ambiguous account selection", async t => {
+  const replies = [{ access_token: "token" }, { data: [{ id: "1" }, { id: "2" }] }];
+  t.mock.method(globalThis, "fetch", async () => Response.json(replies.shift()));
+  await assert.rejects(exchangeInstagramCode("code", "https://app.example/api/integrations/callback", "456"), /exactly one/);
 });

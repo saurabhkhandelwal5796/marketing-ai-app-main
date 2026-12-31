@@ -1,4 +1,4 @@
-import { instagramConnected } from "../../../../lib/instagram";
+import { instagramConnected, instagramConfigId } from "../../../../lib/instagram";
 import { NextResponse } from "next/server";
 import { getSessionFromCookies } from "../../../../lib/authSession";
 import { getSupabaseServerClient } from "../../../../lib/supabaseServer";
@@ -15,7 +15,7 @@ export async function GET() {
     try {
       const { data, error } = await supabase
         .from("connected_accounts")
-        .select("provider, connected, email_address, display_name, connected_at, provider_user_id, expires_at, access_token")
+        .select("*")
         .eq("user_id", session.id);
       
       if (!error && data) {
@@ -99,7 +99,7 @@ export async function GET() {
       ),
     };
 
-    return NextResponse.json({ connections, configured, callbackUrl: (process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000").replace(/\/+$/, "") + "/api/integrations/callback" });
+    return NextResponse.json({ connections, configured, instagramLogin: { unified: Boolean(instagramConfigId()), clientId: process.env.INSTAGRAM_CLIENT_ID || "" }, callbackUrl: (process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000").replace(/\/+$/, "") + "/api/integrations/callback" });
   } catch (e) {
     return NextResponse.json({ error: e?.message || "Failed to load integrations status." }, { status: 500 });
   }

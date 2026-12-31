@@ -144,6 +144,7 @@ export default function PlatformIntegrationPage() {
   }
 
   const callbackUrl = accounts.callbackUrl;
+  const unified = accounts.instagramLogin?.unified;
   return (
     <main className="min-h-full space-y-2.5 bg-[#f3f3f3] p-2.5 sm:p-3 dark:bg-slate-950">
       <header className="rounded-lg border border-[#dddbda] bg-white px-4 pt-4 dark:border-slate-700 dark:bg-slate-900">
@@ -330,12 +331,22 @@ export default function PlatformIntegrationPage() {
             OAuth Callback Configuration
           </div>
           <p className="mt-2.5 text-xs leading-relaxed text-[#444444] dark:text-slate-400">
-            {isInstagram ? "Register this redirect URI in Meta’s Instagram API with Instagram Login. Request instagram_business_basic and instagram_business_content_publish."
+            {isInstagram ? (unified
+              ? "Unified Login uses your Meta App ID. Register this callback in the configuration with instagram_basic and instagram_content_publish."
+              : "Direct Instagram Login needs the Instagram App ID under API setup with Instagram login. If Meta shows Unified Login, set INSTAGRAM_CONFIG_ID and use your Meta app credentials.")
               : "Register this redirect URL in LinkedIn Developer settings. Enable Share on LinkedIn and Sign In with LinkedIn using OpenID Connect."}
           </p>
           <div className="mt-2.5 break-all rounded-md border border-[#dddbda] bg-[#fafaf9] px-3 py-2 font-mono text-[11px] text-[#181818] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
             {callbackUrl}
           </div>
+          {isInstagram && accounts.instagramLogin && (
+            <div className="mt-2 space-y-1 text-xs text-slate-600 dark:text-slate-300">
+              <p>Configured app ID · <code>{accounts.instagramLogin.clientId || "Missing"}</code></p>
+              {callbackUrl && !callbackUrl.startsWith("https://") && (
+                <p className="text-amber-700">For Unified Login, set NEXT_PUBLIC_APP_URL to the registered HTTPS origin and open the app there.</p>
+              )}
+            </div>
+          )}
         </div>
       </div>
 

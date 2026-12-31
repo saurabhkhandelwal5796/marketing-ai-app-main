@@ -11,5 +11,6 @@ create table if not exists public.connected_accounts (
   refresh_token text,
   expires_at timestamptz,
   provider_user_id text,
+  instagram_config_id text,
   unique (user_id, provider)
 );

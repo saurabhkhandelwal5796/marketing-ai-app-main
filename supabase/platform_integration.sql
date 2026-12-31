@@ -2,6 +2,7 @@
 -- Leave history-only installations on their existing storage path.
 begin;
 alter table public.connected_accounts
+  add column if not exists instagram_config_id text,
   add column if not exists provider_user_id text,
   add column if not exists expires_at timestamptz;
 alter table if exists public.task_posts

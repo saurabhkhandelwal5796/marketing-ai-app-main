@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { instagramConfigId, instagramLoginUrl, InstagramSetupError } from "../../../../lib/instagram";
 import crypto from "crypto";
 import { getSessionFromCookies } from "../../../../lib/authSession";
 
@@ -24,6 +25,7 @@ export async function GET(req) {
     const redirectUri = `${getBaseUrl()}/api/integrations/callback`;
     const state = provider + "_" + crypto.randomBytes(24).toString("hex");
 
+    const configId = provider === "instagram" ? instagramConfigId() : "";
     let authUrl = null;
     let clientId = null;
 
@@ -40,14 +42,18 @@ export async function GET(req) {
     } else if (provider === "instagram") {
       clientId = process.env.INSTAGRAM_CLIENT_ID;
       if (clientId && process.env.INSTAGRAM_CLIENT_SECRET) {
-        authUrl = new URL("https://www.instagram.com/oauth/authorize");
-        authUrl.searchParams.set("enable_fb_login", "0");
-        authUrl.searchParams.set("force_authentication", "1");
-        authUrl.searchParams.set("response_type", "code");
-        authUrl.searchParams.set("client_id", clientId);
-        authUrl.searchParams.set("redirect_uri", redirectUri);
-        authUrl.searchParams.set("state", state);
-        authUrl.searchParams.set("scope", "instagram_business_basic,instagram_business_content_publish");
+        try {
+          authUrl = instagramLoginUrl({ clientId, redirectUri, state, configId });
+          if (configId && url.host !== new URL(redirectUri).host) {
+            throw new InstagramSetupError("Open this app at the registered HTTPS address before connecting Instagram.");
+          }
+        } catch (error) {
+          if (!(error instanceof InstagramSetupError)) throw error;
+          const target = new URL("/platform-integration", url.origin);
+          target.searchParams.set("error", error.message);
+          target.searchParams.set("provider", provider);
+          return NextResponse.redirect(target);
+        }
       }
     } else if (provider === "facebook") {
       clientId = process.env.FACEBOOK_CLIENT_ID;
@@ -92,7 +98,7 @@ export async function GET(req) {
     }
 
     const res = NextResponse.redirect(authUrl.toString());
-    res.cookies.set("oauth_" + state, JSON.stringify({ provider, returnTo, user: session.id }), {
+    res.cookies.set("oauth_" + state, JSON.stringify({ provider, returnTo, user: session.id, configId }), {
       httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production",
       path: "/api/integrations/callback", maxAge: 600,
     });
