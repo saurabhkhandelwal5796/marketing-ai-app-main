@@ -98,7 +98,7 @@ export default function CalendarPage() {
         fetch(`/api/meetings?${params.toString()}`),
         fetch("/api/meetings/users"),
         getClientSession(),
-        fetch("/api/task-posts?status=Scheduled").catch(() => null),
+        fetch("/api/task-posts?status=Scheduled&includeStandalone=1").catch(() => null),
       ]);
 
       const meetingsData = await meetingsRes.json();
@@ -188,10 +188,10 @@ export default function CalendarPage() {
         const startMs = Date.parse(p.scheduledAt);
         return {
           id: `taskpost-${p.id}`,
-          title: `LinkedIn: ${p.title || p.taskTitle || "Scheduled Post"}`,
+          title: `${p.platform}: ${p.title || p.taskTitle || "Scheduled Post"}`,
           start_time: new Date(startMs).toISOString(),
           end_time: new Date(startMs + 30 * 60 * 1000).toISOString(),
-          meeting_type: "Scheduled LinkedIn Post",
+          meeting_type: "Scheduled " + p.platform + " Post",
           isTaskPost: true,
           taskPost: p,
         };
@@ -321,6 +321,10 @@ export default function CalendarPage() {
               activeDate={activeDate}
               meetings={calendarEvents}
               onMeetingClick={(meeting) => {
+                if (meeting?.isTaskPost && !meeting.taskPost?.taskId) {
+                  router.push("/platform-integration?provider=" + meeting.taskPost.platform.toLowerCase() + "#post-" + meeting.taskPost.id);
+                  return;
+                }
                 if (meeting?.isTaskPost && meeting?.taskPost?.taskId) {
                   router.push(
                     `/tasks/${encodeURIComponent(meeting.taskPost.taskId)}?tab=post${
@@ -415,6 +419,10 @@ export default function CalendarPage() {
                       key={item.id}
                       type="button"
                       onClick={() => {
+                        if (item?.isTaskPost && !item.taskPost?.taskId) {
+                          router.push("/platform-integration?provider=" + item.taskPost.platform.toLowerCase() + "#post-" + item.taskPost.id);
+                          return;
+                        }
                         if (item?.isTaskPost && item?.taskPost?.taskId) {
                           router.push(
                             `/tasks/${encodeURIComponent(item.taskPost.taskId)}?tab=post${

@@ -200,6 +200,7 @@ export default function DashboardPage() {
         activeTab={activeObjectTab}
         onChange={setActiveObjectTab}
         isAdmin={!!sessionUser?.is_admin}
+        isManager={!!sessionUser?.is_manager}
       />
       {activeObjectTab === "overview" ? (
         <>
@@ -230,6 +231,7 @@ export default function DashboardPage() {
           metrics={unifiedMetrics}
           loading={loading}
           isAdmin={!!sessionUser?.is_admin}
+          isManager={!!sessionUser?.is_manager}
           refreshNonce={refreshNonce}
         />
       )}

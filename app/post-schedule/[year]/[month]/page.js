@@ -22,6 +22,10 @@ const DAY_STATUS_STYLES = {
     row: "",
     badge: "border-blue-200 bg-[#eef4ff] text-[#0176d3]",
   },
+  "Task Unassigned": {
+    row: "bg-[#fffaf0]",
+    badge: "border-amber-300 bg-amber-50 text-amber-800",
+  },
   "No Post Published": {
     row: "bg-[#fffaf0]",
     badge: "border-amber-300 bg-amber-50 text-amber-800",
@@ -92,6 +96,7 @@ export default function SocialMediaPostMonthDaysPage() {
       if (statusFilter === "no_post_published" && d.status !== "No Post Published") return false;
       if (statusFilter === "unscheduled" && d.status !== "Unscheduled") return false;
       if (statusFilter === "task_assigned" && d.status !== "Task Assigned") return false;
+      if (statusFilter === "task_unassigned" && d.status !== "Task Unassigned") return false;
 
       if (!q) return true;
       const postText = (d.posts || []).map((p) => `${p.title} ${p.content || ""}`).join(" ").toLowerCase();
@@ -182,6 +187,7 @@ export default function SocialMediaPostMonthDaysPage() {
               <option value="no_post_published">No Post Published (Past)</option>
               <option value="unscheduled">Unscheduled (Future)</option>
               <option value="task_assigned">Task Assigned</option>
+              <option value="task_unassigned">Task Unassigned</option>
             </select>
 
             <ExportButton onClick={handleExport} disabled={filteredDays.length === 0} />
@@ -239,7 +245,6 @@ export default function SocialMediaPostMonthDaysPage() {
                     row: "",
                     badge: "border-[#dddbda] bg-[#fafaf9] text-[#444444]",
                   };
-                  const isEmptyGap = day.status === "No Post Published" || day.status === "Unscheduled";
 
                   return (
                     <tr key={day.date} className={style.row}>
@@ -347,38 +352,48 @@ export default function SocialMediaPostMonthDaysPage() {
                         )}
                       </td>
                       <td className="whitespace-nowrap text-right">
-                        {isEmptyGap ? (
-                          <button
-                            type="button"
-                            onClick={() => handleOpenCreateModal(day, "create")}
-                            className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold transition ${
-                              day.isPast
-                                ? "border border-amber-400 bg-white text-amber-800 hover:bg-amber-50"
-                                : "bg-[#0176d3] text-white hover:bg-[#014486]"
-                            }`}
-                          >
-                            <Plus size={11} />
-                            Create Task
-                          </button>
-                        ) : day.tasks?.length > 0 ? (
-                          <button
-                            type="button"
-                            onClick={() => handleOpenCreateModal(day, "assign")}
-                            className="inline-flex cursor-pointer items-center rounded-full border border-[#dddbda] bg-white px-3 py-1 text-[11px] font-semibold text-[#0176d3] transition hover:bg-[#eef4ff]"
-                            title="Assign or reassign task on this day"
-                          >
-                            Assign Task
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => handleOpenCreateModal(day, "create")}
-                            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#dddbda] bg-white px-3 py-1 text-[11px] font-semibold text-[#0176d3] transition hover:bg-[#eef4ff]"
-                          >
-                            <Plus size={11} />
-                            Create Task
-                          </button>
-                        )}
+                        {(() => {
+                          const dayTasks = Array.isArray(day.tasks) ? day.tasks : [];
+                          const hasUnassignedTask = dayTasks.some(
+                            (t) => !t?.assignee_id || !t?.assignee_name || t.assignee_name === "Unassigned"
+                          );
+
+                          if (hasUnassignedTask) {
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenCreateModal(day, "assign")}
+                                className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#0176d3] bg-white px-3 py-1 text-[11px] font-semibold text-[#0176d3] transition hover:bg-[#eef4ff]"
+                                title="Assign a team member to the unassigned task on this day"
+                              >
+                                Assign Task
+                              </button>
+                            );
+                          }
+
+                          if (dayTasks.length === 0) {
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenCreateModal(day, "create")}
+                                className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#0176d3] bg-white px-3 py-1 text-[11px] font-semibold text-[#0176d3] transition hover:bg-[#eef4ff]"
+                                title="Create or link a task for this day"
+                              >
+                                <Plus size={11} />
+                                Create Task
+                              </button>
+                            );
+                          }
+
+                          return (
+                            <Link
+                              href={dayHref}
+                              className="inline-flex items-center rounded-full border border-[#dddbda] bg-white px-3 py-1 text-[11px] font-semibold text-[#0176d3] transition hover:bg-[#eef4ff]"
+                            >
+                              Open Day
+                            </Link>
+                          );
+                        })()}
                       </td>
                     </tr>
                   );

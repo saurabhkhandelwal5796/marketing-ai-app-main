@@ -1,5 +1,9 @@
 "use client";
 
+import { Camera } from "lucide-react";
+import { instagramImageFile } from "../../lib/instagramImage";
+import { composeSocialCaption } from "../../lib/socialCaption";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
@@ -62,6 +66,8 @@ const QUICK_REFINE_CHIPS = [
 function getStatusBadgeClass(status) {
   if (status === "Published") return "border-emerald-200 bg-emerald-50 text-[#2e844a]";
   if (status === "Scheduled") return "border-purple-200 bg-purple-50 text-purple-700";
+  if (status === "Pending Approval") return "border-amber-200 bg-amber-50 text-amber-800";
+  if (status === "Rejected") return "border-red-300 bg-red-50 text-[#ba0517]";
   if (status === "Finalized") return "border-blue-200 bg-[#eef4ff] text-[#0176d3]";
   if (status === "Failed") return "border-red-200 bg-red-50 text-[#ba0517]";
   return "border-[#dddbda] bg-[#fafaf9] text-[#444444]";
@@ -106,9 +112,31 @@ export default function TaskPostStudio({
 
   const posts = externalPosts !== null ? externalPosts : internalPosts;
   const loadingPosts = externalLoadingPosts !== null ? externalLoadingPosts : internalLoadingPosts;
-  const linkedinConnected =
-    externalLinkedinConnected !== null ? externalLinkedinConnected : internalLinkedinConnected;
-  const linkedinName = externalLinkedinName !== null ? externalLinkedinName : internalLinkedinName;
+  const defaultPlatform = task?.task_type === "Instagram Post" ? "Instagram" : "LinkedIn";
+  const [platform, setPlatform] = useState(defaultPlatform);
+  const [instagram, setInstagram] = useState({});
+  const [currentLinkedIn, setCurrentLinkedIn] = useState(null);
+  const isInstagram = platform === "Instagram";
+  const PlatformIcon = isInstagram ? Camera : LinkedInIcon;
+  useEffect(() => {
+    let active = true;
+    const refresh = () => fetch("/api/integrations/status", { cache: "no-store" })
+      .then(res => res.json()).then(data => {
+        if (active && data.connections) {
+          setInstagram(data.connections.instagram || {});
+          setCurrentLinkedIn(data.connections.linkedin);
+        }
+      }).catch(() => {});
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => { active = false; window.removeEventListener("focus", refresh); };
+  }, []);
+  const isLinkedInConnected =
+    currentLinkedIn?.connected ?? externalLinkedinConnected ?? internalLinkedinConnected;
+  const linkedName = currentLinkedIn?.displayName || externalLinkedinName || internalLinkedinName;
+
+  const connected = isInstagram ? instagram.connected : isLinkedInConnected;
+  const accountName = isInstagram ? instagram.displayName : linkedName;
 
   // Active post form state
   const [activePostId, setActivePostId] = useState(null);
@@ -121,6 +149,9 @@ export default function TaskPostStudio({
   const [postStatus, setPostStatus] = useState("Draft");
   const [scheduledAt, setScheduledAt] = useState(null);
   const [publishedAt, setPublishedAt] = useState(null);
+  const [rejectionReason, setRejectionReason] = useState("");
+  const [reviewedByName, setReviewedByName] = useState("");
+  const [approvalAction, setApprovalAction] = useState("");
   const [chatHistory, setChatHistory] = useState([]);
   const [prevContentForUndo, setPrevContentForUndo] = useState("");
 
@@ -153,36 +184,62 @@ export default function TaskPostStudio({
   // Feedback
   const [banner, setBanner] = useState(null); // { type: "success" | "error", text }
   const [copiedFlag, setCopiedFlag] = useState(false);
+  const [savedSnapshot, setSavedSnapshot] = useState({
+    title: "",
+    content: "",
+    imageUrl: "",
+    hashtagsText: "",
+  });
 
   const loadPostIntoEditor = useCallback(
     (post) => {
       setActivePostId(post?.id || null);
       onActivePostChange?.(post?.id || null);
       if (!post) {
-        setPostTitle(task?.title ? `${task.title} — LinkedIn Post` : "LinkedIn Post");
+        setPlatform(defaultPlatform);
+        const defaultTitle = (task?.title ? task.title + " — " : "") + defaultPlatform + " Post";
+        setPostTitle(defaultTitle);
         setPostContent("");
         setImageUrl("");
         setHashtagsText("");
+        setSavedSnapshot({ title: defaultTitle, content: "", imageUrl: "", hashtagsText: "" });
         setAiPrompt("");
         setPostStatus("Draft");
         setScheduledAt(null);
         setPublishedAt(null);
+        setRejectionReason("");
+        setReviewedByName("");
+        setApprovalAction("");
         setChatHistory([]);
         setPrevContentForUndo("");
         return;
       }
-      setPostTitle(post.title || task?.title || "LinkedIn Post");
-      setPostContent(post.content || "");
-      setImageUrl(post.imageUrl || "");
-      setHashtagsText(Array.isArray(post.hashtags) ? post.hashtags.join(" ") : "");
+      setPlatform(post.platform || "LinkedIn");
+      const nextTitle = post.title || task?.title || (post.platform || "LinkedIn") + " Post";
+      const nextContent = post.content || "";
+      const nextImage = post.imageUrl || "";
+      const nextTags = Array.isArray(post.hashtags) ? post.hashtags.join(" ") : "";
+      setPostTitle(nextTitle);
+      setPostContent(nextContent);
+      setImageUrl(nextImage);
+      setHashtagsText(nextTags);
+      setSavedSnapshot({
+        title: nextTitle,
+        content: nextContent,
+        imageUrl: nextImage,
+        hashtagsText: nextTags,
+      });
       setAiPrompt(post.aiPrompt || "");
       setPostStatus(post.status || "Draft");
       setScheduledAt(post.scheduledAt || null);
       setPublishedAt(post.publishedAt || null);
+      setRejectionReason(post.rejectionReason || "");
+      setReviewedByName(post.reviewedByName || "");
+      setApprovalAction(post.requestedAction || "");
       setChatHistory(Array.isArray(post.chatHistory) ? post.chatHistory : []);
       setPrevContentForUndo("");
     },
-    [task?.title, onActivePostChange]
+    [task?.title, onActivePostChange, defaultPlatform]
   );
 
   const fetchPosts = useCallback(
@@ -198,7 +255,9 @@ export default function TaskPostStudio({
       }
       setInternalLoadingPosts(true);
       try {
-        const res = await fetch(`/api/task-posts?taskId=${encodeURIComponent(taskId)}`);
+        const res = await fetch(`/api/task-posts?taskId=${encodeURIComponent(taskId)}`, {
+          cache: "no-store",
+        });
         const data = await res.json();
         if (!res.ok || data?.error) throw new Error(data?.error || "Failed to load task posts.");
         const list = Array.isArray(data.posts) ? data.posts : [];
@@ -229,7 +288,7 @@ export default function TaskPostStudio({
   useEffect(() => {
     if (externalPosts === null) {
       fetchPosts();
-    } else if (initialPostId && externalPosts.length > 0 && !activePostId) {
+    } else if (initialPostId && externalPosts.length > 0 && !activePostId && studioView === "record") {
       const found = externalPosts.find((p) => p.id === initialPostId);
       if (found) {
         loadPostIntoEditor(found);
@@ -237,7 +296,7 @@ export default function TaskPostStudio({
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [taskId]);
+  }, [taskId, initialPostId, externalPosts]);
 
   useEffect(() => {
     if (!requestedPost) return;
@@ -268,11 +327,11 @@ export default function TaskPostStudio({
 
   useEffect(() => {
     const onAutoPublished = () => {
-      fetchPosts({ selectPostId: activePostId, preserveDraftIfEmpty: true });
+      fetchPosts({ selectPostId: postStatus === "Scheduled" ? activePostId : null, preserveDraftIfEmpty: true });
     };
     window.addEventListener("task-post-published", onAutoPublished);
     return () => window.removeEventListener("task-post-published", onAutoPublished);
-  }, [fetchPosts, activePostId]);
+  }, [fetchPosts, activePostId, postStatus]);
 
   const parsedHashtags = useMemo(
     () =>
@@ -292,7 +351,7 @@ export default function TaskPostStudio({
       const res = await fetch("/api/task-posts/ai", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode: "summarize_task", task }),
+        body: JSON.stringify({ mode: "summarize_task", task, platform }),
       });
       const data = await res.json();
       if (!res.ok || data?.error) throw new Error(data?.error || "Failed to analyze task.");
@@ -305,13 +364,22 @@ export default function TaskPostStudio({
   };
 
   const handleGeneratePostWithAI = async (promptOverride = "") => {
+    if (isEditorLocked) {
+      setBanner({
+        type: "error",
+        text: isFinalized
+          ? "Finalized posts are locked. Click Save Draft first to edit."
+          : "This post is locked and cannot be edited.",
+      });
+      return;
+    }
     setGenerating(true);
     setBanner(null);
     const chosenPrompt = (promptOverride || aiPrompt).trim();
     if (promptOverride) setAiPrompt(promptOverride);
 
     const userPromptLabel =
-      chosenPrompt || `Create a ${tone} LinkedIn post based on this task.`;
+      chosenPrompt || `Create a ${tone} ${platform} post based on this task.`;
     const nowTime = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     const historyWithUser = [
       ...chatHistory,
@@ -324,6 +392,7 @@ export default function TaskPostStudio({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          platform,
           mode: "generate",
           task,
           prompt: chosenPrompt,
@@ -334,7 +403,7 @@ export default function TaskPostStudio({
       if (!res.ok || data?.error) throw new Error(data?.error || "Failed to generate post.");
 
       if (postContent.trim()) setPrevContentForUndo(postContent);
-      setPostTitle(data.title || postTitle || task?.title || "LinkedIn Post");
+      setPostTitle(data.title || postTitle || task?.title || `${platform} Post`);
       setPostContent(data.content || "");
       if (Array.isArray(data.hashtags) && data.hashtags.length) {
         setHashtagsText(data.hashtags.join(" "));
@@ -352,7 +421,7 @@ export default function TaskPostStudio({
         ...historyWithUser,
         {
           role: "assistant",
-          content: data.note || "Drafted your LinkedIn post in the studio editor. Ask me here to tweak tone, hook, length, or CTA!",
+          content: data.note || `Drafted your ${platform} post in the studio editor. Ask me here to tweak tone, hook, length, or CTA!`,
           revisedContent: data.content || "",
           revisedTitle: data.title || "",
           hashtags: Array.isArray(data.hashtags) ? data.hashtags : [],
@@ -361,7 +430,7 @@ export default function TaskPostStudio({
       ]);
       setBanner({
         type: "success",
-        text: data.note || "AI generated your LinkedIn post draft. Edit manually or chat with AI to refine!",
+        text: data.note || `AI generated your ${platform} post draft. Edit manually or chat with AI to refine!`,
       });
     } catch (e) {
       setBanner({ type: "error", text: e?.message || "AI generation failed." });
@@ -371,6 +440,15 @@ export default function TaskPostStudio({
   };
 
   const handleRefineChat = async (messageOverride = "") => {
+    if (isEditorLocked) {
+      setBanner({
+        type: "error",
+        text: isFinalized
+          ? "Finalized posts are locked. Click Save Draft first to edit."
+          : "This post is locked and cannot be edited.",
+      });
+      return;
+    }
     const msg = (messageOverride || chatInput).trim();
     if (!msg || refining || generating) return;
 
@@ -396,6 +474,7 @@ export default function TaskPostStudio({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          platform,
           mode: "refine_chat",
           task,
           currentContent: postContent,
@@ -451,7 +530,8 @@ export default function TaskPostStudio({
     setBanner(null);
     try {
       const formData = new FormData();
-      formData.append("file", file);
+      if (isInstagram) formData.set("platform", "instagram");
+      formData.append("file", isInstagram ? await instagramImageFile(file) : file);
       const res = await fetch("/api/create-post/upload", {
         method: "POST",
         body: formData,
@@ -473,6 +553,10 @@ export default function TaskPostStudio({
 
   const persistPostState = async ({ targetStatus, nextScheduledAt = null, successText }) => {
     const trimmedContent = postContent.trim();
+    if (targetStatus === "Draft" && !trimmedContent && !postTitle.trim() && !imageUrl) {
+      setBanner({ type: "error", text: "Write a post title, content, or attach an image before saving a draft." });
+      return null;
+    }
     if ((targetStatus === "Finalized" || targetStatus === "Scheduled") && !trimmedContent) {
       setBanner({ type: "error", text: "Write or generate post content before finalizing or scheduling." });
       return null;
@@ -487,8 +571,8 @@ export default function TaskPostStudio({
         taskTitle: task?.title || "",
         campaignId: task?.campaign_id || null,
         milestoneId: task?.milestone_id || null,
-        platform: "LinkedIn",
-        title: postTitle.trim() || task?.title || "LinkedIn Post",
+        platform,
+        title: postTitle.trim() || task?.title || `${platform} Post`,
         content: postContent,
         imageUrl,
         hashtags: parsedHashtags,
@@ -512,8 +596,17 @@ export default function TaskPostStudio({
       setActivePostId(saved.id);
       setPostStatus(saved.status);
       setScheduledAt(saved.scheduledAt || null);
+      setRejectionReason(saved.rejectionReason || "");
+      setReviewedByName(saved.reviewedByName || "");
+      setApprovalAction(saved.requestedAction || "");
+      setSavedSnapshot({
+        title: saved.title || postTitle.trim() || task?.title || `${platform} Post`,
+        content: saved.content ?? postContent,
+        imageUrl: saved.imageUrl ?? imageUrl,
+        hashtagsText: Array.isArray(saved.hashtags) ? saved.hashtags.join(" ") : hashtagsText,
+      });
       await fetchPosts({ selectPostId: saved.id, preserveDraftIfEmpty: true });
-      setBanner({ type: "success", text: successText });
+      setBanner({ type: "success", text: data?.message || successText });
       return saved;
     } catch (e) {
       setBanner({ type: "error", text: e?.message || "Failed to save post." });
@@ -580,7 +673,7 @@ export default function TaskPostStudio({
     const saved = await persistPostState({
       targetStatus: "Scheduled",
       nextScheduledAt: localDt.toISOString(),
-      successText: `Scheduled for LinkedIn on ${formatDateTimeIST(localDt.toISOString())}.`,
+      successText: `Submitted scheduled ${platform} post (${formatDateTimeIST(localDt.toISOString())}) for manager approval.`,
     });
     if (saved) setScheduleModalOpen(false);
   };
@@ -609,7 +702,7 @@ export default function TaskPostStudio({
         ? { action: "publish_now" }
         : {
             action: "publish_now",
-            title: postTitle.trim() || task?.title || "LinkedIn Post",
+            title: postTitle.trim() || task?.title || `${platform} Post`,
             content: postContent,
             imageUrl,
             hashtags: parsedHashtags,
@@ -627,16 +720,21 @@ export default function TaskPostStudio({
         if (data?.connectRequired && data?.connectUrl) {
           setBanner({
             type: "error",
-            text: "Connect your LinkedIn account first to publish. Use the Connect LinkedIn button below.",
+            text: `Connect your ${platform} account first to publish. Use the Connect ${platform} button below.`,
           });
           return;
         }
-        throw new Error(data?.error || "Failed to publish post on LinkedIn.");
+        throw new Error(data?.error || `Failed to publish post on ${platform}.`);
       }
 
       await fetchPosts({ selectPostId: data.post?.id || idToPublish, preserveDraftIfEmpty: true });
-      setBanner({ type: "success", text: "Published to LinkedIn successfully!" });
-      window.dispatchEvent(new CustomEvent("task-post-published"));
+      setBanner({
+        type: "success",
+        text: data?.message || (data?.pendingApproval ? "Post submitted for manager approval." : `Published to ${platform} successfully!`),
+      });
+      if (!data?.pendingApproval) {
+        window.dispatchEvent(new CustomEvent("task-post-published"));
+      }
     } catch (e) {
       setBanner({ type: "error", text: e?.message || "Failed to publish post." });
     } finally {
@@ -666,9 +764,7 @@ export default function TaskPostStudio({
   };
 
   const copyCombinedPost = async () => {
-    const full = parsedHashtags.length
-      ? `${postContent.trim()}\n\n${parsedHashtags.join(" ")}`
-      : postContent.trim();
+    const full = caption;
     if (!full) return;
     try {
       await navigator.clipboard.writeText(full);
@@ -682,6 +778,7 @@ export default function TaskPostStudio({
     if (!q) return posts;
     return posts.filter(
       (p) =>
+        String(p.platform || "").toLowerCase().includes(q) ||
         String(p.title || "").toLowerCase().includes(q) ||
         String(p.content || "").toLowerCase().includes(q) ||
         String(p.status || "").toLowerCase().includes(q)
@@ -696,7 +793,7 @@ export default function TaskPostStudio({
   };
 
   const stepIndex =
-    postStatus === "Published" || postStatus === "Scheduled"
+    postStatus === "Published" || postStatus === "Scheduled" || postStatus === "Pending Approval"
       ? 4
       : postStatus === "Finalized"
       ? 3
@@ -704,8 +801,25 @@ export default function TaskPostStudio({
       ? 2
       : 1;
 
-  const isLockedPublished = postStatus === "Published";
-  const canSchedule = Boolean(postContent.trim()) && (postStatus === "Finalized" || postStatus === "Scheduled" || postStatus === "Failed");
+  const isActuallyPublished = postStatus === "Published";
+  const isPendingApproval = postStatus === "Pending Approval";
+  const isRejected = postStatus === "Rejected";
+  const isFinalized = postStatus === "Finalized";
+  const isHardLocked = postStatus === "Publishing" || isActuallyPublished || isPendingApproval || isRejected;
+  const isEditorLocked = isHardLocked || isFinalized;
+  const hasUnsavedChanges =
+    !activePostId ||
+    postTitle !== savedSnapshot.title ||
+    postContent !== savedSnapshot.content ||
+    imageUrl !== savedSnapshot.imageUrl ||
+    hashtagsText !== savedSnapshot.hashtagsText;
+  const isDraftAlreadySaved = Boolean(activePostId) && postStatus === "Draft" && !hasUnsavedChanges;
+  const caption = composeSocialCaption({ content: postContent, hashtags: parsedHashtags });
+  const captionLength = Array.from(caption).length;
+  const canSchedule =
+    !isHardLocked &&
+    Boolean(postContent.trim()) &&
+    (isFinalized || postStatus === "Scheduled" || postStatus === "Failed");
 
   return (
     <div className="min-w-0 space-y-3">
@@ -714,26 +828,20 @@ export default function TaskPostStudio({
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#dddbda] bg-white px-3 py-2">
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#0A66C2] text-white">
-                <LinkedInIcon size={14} />
+                <CalendarClock size={14} />
               </div>
               <div className="flex items-baseline gap-2">
                 <h2 className="text-sm font-bold text-[#032d60]">Posts &amp; Schedules</h2>
                 <span className="text-[11px] font-medium text-[#706e6b]">({posts.length})</span>
               </div>
-              {linkedinConnected ? (
-                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-[#2e844a]">
-                  <LinkedInIcon size={10} />
-                  Connected{linkedinName ? `: ${linkedinName}` : ""}
-                </span>
-              ) : (
-                <a
-                  href={`/api/integrations/connect?provider=linkedin&returnTo=${encodeURIComponent(`/tasks/${taskId}?tab=post`)}`}
-                  className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 hover:bg-amber-100"
-                >
-                  <LinkedInIcon size={10} />
-                  Connect LinkedIn
-                </a>
-              )}
+              {["LinkedIn", "Instagram"].map(name => {
+                const ready = name === "Instagram" ? instagram.connected : isLinkedInConnected;
+                return <a key={name} href={"/platform-integration?provider=" + name.toLowerCase()}
+                  className={"rounded-full border px-2 py-1 text-[11px] font-semibold " +
+                    (ready ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-slate-300 text-slate-600")}>
+                  {ready ? name + " connected" : "Connect " + name}
+                </a>;
+              })}
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
@@ -786,10 +894,10 @@ export default function TaskPostStudio({
             ) : filteredListPosts.length === 0 ? (
               <div className="m-3 rounded-md border border-dashed border-[#dddbda] bg-[#fafaf9] p-8 text-center">
                 <p className="text-xs font-semibold text-[#181818]">
-                  {posts.length === 0 ? "No LinkedIn posts created for this task yet." : "No posts match your search."}
+                  {posts.length === 0 ? "No social posts created for this task yet." : "No posts match your search."}
                 </p>
                 <p className="mt-1 text-[11px] text-[#706e6b]">
-                  Click <strong>New</strong> to draft a post manually or with AI, upload an image, and schedule or publish it to LinkedIn.
+                  Click <strong>New</strong> to draft a post manually or with AI, upload an image, and schedule or submit it for approval.
                 </p>
                 <button
                   type="button"
@@ -832,6 +940,7 @@ export default function TaskPostStudio({
                               onClick={() => openPostRecord(p)}
                               className="line-clamp-2 cursor-pointer text-left text-xs font-semibold text-[#0176d3] hover:underline"
                             >
+                              <span className="block text-[10px] font-bold uppercase text-slate-500">{p.platform} {p.accountName}</span>
                               {p.title || "Untitled Post"}
                             </button>
                           </td>
@@ -895,7 +1004,7 @@ export default function TaskPostStudio({
                                     onClick={() => handlePublishNow(p.id)}
                                     className="cursor-pointer rounded border border-[#0A66C2] bg-[#0A66C2] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#004182] disabled:opacity-50"
                                   >
-                                    Publish
+                                    Submit for approval
                                   </button>
                                 </>
                               ) : null}
@@ -920,7 +1029,7 @@ export default function TaskPostStudio({
         </>
       ) : (
         <>
-          {/* Workflow Progress & LinkedIn Status Bar */}
+          {/* Workflow Progress & Platform Status Bar */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#dddbda] bg-[#fafaf9] px-3 py-2">
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -935,6 +1044,25 @@ export default function TaskPostStudio({
                 Back to Posts List
               </button>
 
+              <label className="flex items-center gap-2 text-xs font-semibold text-[#032d60]">
+                Platform
+                <select value={platform} disabled={Boolean(activePostId) || saving || uploadingImage || generating || refining || publishingNow}
+                  onChange={event => {
+                    const next = event.target.value;
+                    setBanner(null);
+                    if (next === "Instagram" && imageUrl && !imageUrl.includes("/social-images/")) {
+                      setBanner({ type: "error", text: "Remove the image before switching, then upload it again for Instagram." });
+                      return;
+                    }
+                    setPostTitle(title => title.replace(new RegExp(platform + " Post$"), next + " Post"));
+                    setTaskSummary(null);
+                    setPlatform(next);
+                  }}
+                  className="rounded-md border border-slate-300 bg-white px-3 py-1">
+                  <option>LinkedIn</option>
+                  <option>Instagram</option>
+                </select>
+              </label>
               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                 {[
                   { num: 1, label: "Understand Task" },
@@ -966,18 +1094,18 @@ export default function TaskPostStudio({
             </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {linkedinConnected ? (
+          {connected ? (
             <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-[#2e844a]">
-              <LinkedInIcon size={11} />
-              Connected{linkedinName ? `: ${linkedinName}` : ""}
+              <PlatformIcon size={11} />
+              Connected{accountName ? `: ${accountName}` : ""}
             </span>
           ) : (
             <a
-              href={`/api/integrations/connect?provider=linkedin&returnTo=${encodeURIComponent(`/tasks/${taskId}?tab=post`)}`}
+              href={"/platform-integration?provider=" + platform.toLowerCase()} target="_blank" rel="noreferrer"
               className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
             >
-              <LinkedInIcon size={11} />
-              Connect LinkedIn to Auto-Publish
+              <PlatformIcon size={11} />
+              Connect {platform}
             </a>
           )}
         </div>
@@ -1078,9 +1206,9 @@ export default function TaskPostStudio({
                     <button
                       key={angle}
                       type="button"
-                      disabled={generating}
-                      onClick={() => handleGeneratePostWithAI(`Write a LinkedIn post using this angle: ${angle}`)}
-                      className="cursor-pointer rounded-full border border-[#0176d3]/30 bg-white px-2.5 py-1 text-[11px] font-medium text-[#0176d3] transition hover:bg-[#0176d3] hover:text-white"
+                      disabled={generating || isEditorLocked}
+                      onClick={() => handleGeneratePostWithAI(`Write a ${platform} post using this angle: ${angle}`)}
+                      className="cursor-pointer rounded-full border border-[#0176d3]/30 bg-white px-2.5 py-1 text-[11px] font-medium text-[#0176d3] transition hover:bg-[#0176d3] hover:text-white disabled:cursor-not-allowed disabled:opacity-45"
                     >
                       + {angle}
                     </button>
@@ -1099,14 +1227,27 @@ export default function TaskPostStudio({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#f3f3f3] pb-2">
             <div className="flex items-center gap-2">
               <span className="text-xs font-bold uppercase tracking-wider text-[#032d60]">
-                LinkedIn Post Studio
+                {platform} Post Studio
               </span>
               {loadingPosts ? <Loader2 size={12} className="animate-spin text-[#0176d3]" /> : null}
               <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${getStatusBadgeClass(postStatus)}`}>
                 {postStatus}
               </span>
-              {postStatus === "Scheduled" && scheduledAt ? (
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-purple-700">
+              {postStatus === "Draft" && activePostId ? (
+                <span
+                  className={`text-[11px] font-semibold ${
+                    hasUnsavedChanges ? "text-amber-700" : "text-[#2e844a]"
+                  }`}
+                >
+                  {hasUnsavedChanges ? "• Unsaved changes" : "✓ Saved"}
+                </span>
+              ) : null}
+              {(postStatus === "Scheduled" || postStatus === "Pending Approval") && scheduledAt ? (
+                <span
+                  className={`inline-flex items-center gap-1 text-[11px] font-medium ${
+                    postStatus === "Pending Approval" ? "text-amber-800" : "text-purple-700"
+                  }`}
+                >
                   <Clock size={11} />
                   {formatDateTimeIST(scheduledAt)}
                 </span>
@@ -1139,7 +1280,7 @@ export default function TaskPostStudio({
                   }`}
                 >
                   <Eye size={11} />
-                  LinkedIn Preview
+                  {platform} Preview
                 </button>
               </div>
 
@@ -1160,6 +1301,9 @@ export default function TaskPostStudio({
           </div>
 
           {/* Post Title & Content / Preview */}
+          {isInstagram && <div className={"text-xs " + (captionLength > 2200 ? "text-red-700" : "text-slate-600")}>
+            Instagram feed · {captionLength.toLocaleString("en-US")} / 2,200 characters including hashtags · {imageUrl ? "Photo attached" : "Photo required for approval"}
+          </div>}
           {previewMode ? (
             <div className="rounded-lg border border-[#dddbda] bg-white p-4 shadow-2xs">
               <div className="flex items-center gap-2.5 border-b border-[#f3f3f3] pb-3">
@@ -1167,32 +1311,34 @@ export default function TaskPostStudio({
                   {String(currentUserName || "M")[0].toUpperCase()}
                 </div>
                 <div>
-                  <p className="text-xs font-bold text-[#181818]">{linkedinName || currentUserName}</p>
+                  <p className="text-xs font-bold text-[#181818]">{accountName || currentUserName}</p>
                   <p className="text-[11px] text-[#706e6b]">
                     {postStatus === "Published"
-                      ? `Published on LinkedIn${publishedAt ? ` · ${formatDateTimeIST(publishedAt)}` : ""}`
+                      ? `Published on ${platform}${publishedAt ? ` · ${formatDateTimeIST(publishedAt)}` : ""}`
+                      : postStatus === "Pending Approval"
+                      ? "Pending Manager Approval"
+                      : postStatus === "Rejected"
+                      ? "Rejected by Manager (Cannot Publish)"
                       : postStatus === "Scheduled" && scheduledAt
                       ? `Scheduled · ${formatDateTimeIST(scheduledAt)}`
-                      : "LinkedIn Feed Preview"}
+                      : `${platform} Feed Preview`}
                   </p>
                 </div>
               </div>
-              <div className="mt-3 whitespace-pre-wrap text-xs leading-relaxed text-[#181818]">
-                {postContent.trim() || "Your LinkedIn post preview will appear here..."}
-              </div>
-              {parsedHashtags.length > 0 ? (
-                <p className="mt-2.5 text-xs font-semibold text-[#0A66C2]">{parsedHashtags.join(" ")}</p>
-              ) : null}
+              {!isInstagram && <div className="mt-3 whitespace-pre-wrap text-xs leading-relaxed text-[#181818]">
+                {caption || "Your post preview will appear here…"}
+              </div>}
               {imageUrl ? (
                 <div className="mt-3 overflow-hidden rounded-md border border-[#dddbda] bg-[#fafaf9]">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={imageUrl}
-                    alt={postTitle || "LinkedIn Post Visual"}
+                    alt={postTitle || `${platform} Post Visual`}
                     className="max-h-72 w-full object-contain"
                   />
                 </div>
               ) : null}
+              {isInstagram && <p className="mt-3 whitespace-pre-wrap text-xs">{caption || "Your caption will appear here…"}</p>}
             </div>
           ) : (
             <div className="space-y-2.5">
@@ -1203,13 +1349,13 @@ export default function TaskPostStudio({
                 <div className="flex flex-wrap items-center gap-2">
                   <input
                     type="text"
-                    disabled={isLockedPublished}
+                    disabled={isEditorLocked}
                     value={postTitle}
                     onChange={(e) => setPostTitle(e.target.value)}
-                    placeholder="e.g., Diwali B2B LinkedIn Post #1"
+                    placeholder={`e.g., Diwali B2B ${platform} Post #1`}
                     className="h-8 min-w-[180px] flex-1 rounded-md border border-[#c9c9c9] bg-white px-2.5 text-xs font-medium text-[#181818] outline-none focus:border-[#0176d3] disabled:bg-[#f3f3f3]"
                   />
-                  {!isLockedPublished ? (
+                  {!isEditorLocked ? (
                     <div className="flex shrink-0 items-center gap-1.5">
                       <select
                         value={tone}
@@ -1243,7 +1389,7 @@ export default function TaskPostStudio({
                     Post Content (AI or Manual Edit)
                   </label>
                   <div className="flex items-center gap-2">
-                    {prevContentForUndo && !isLockedPublished ? (
+                    {prevContentForUndo && !isEditorLocked ? (
                       <button
                         type="button"
                         onClick={() => {
@@ -1263,7 +1409,7 @@ export default function TaskPostStudio({
                 </div>
                 <textarea
                   rows={10}
-                  disabled={isLockedPublished}
+                  disabled={isEditorLocked}
                   value={postContent}
                   onChange={(e) => {
                     setPostContent(e.target.value);
@@ -1272,7 +1418,7 @@ export default function TaskPostStudio({
                       setScheduledAt(null);
                     }
                   }}
-                  placeholder="Write your LinkedIn post manually here, or use Chat with AI on the right to draft and refine it from this task..."
+                  placeholder={`Write your ${platform} post manually here, or use Chat with AI on the right to draft and refine it from this task...`}
                   className="mt-1 w-full rounded-md border border-[#c9c9c9] bg-white p-2.5 text-xs leading-relaxed text-[#181818] outline-none focus:border-[#0176d3] disabled:bg-[#f3f3f3]"
                 />
               </div>
@@ -1283,26 +1429,26 @@ export default function TaskPostStudio({
                 </label>
                 <input
                   type="text"
-                  disabled={isLockedPublished}
+                  disabled={isEditorLocked}
                   value={hashtagsText}
                   onChange={(e) => setHashtagsText(e.target.value)}
-                  placeholder="#B2BMarketing #SaaS #LinkedInGrowth"
+                  placeholder="#B2BMarketing #SaaS"
                   className="mt-1 h-8 w-full rounded-md border border-[#c9c9c9] bg-white px-2.5 text-xs text-[#0176d3] outline-none focus:border-[#0176d3] disabled:bg-[#f3f3f3]"
                 />
               </div>
 
-              {/* LinkedIn Image Upload & Preview */}
+              {/* Social Image Upload & Preview */}
               <div className="rounded-md border border-[#dddbda] bg-[#fafaf9] p-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <ImageIcon size={13} className="text-[#0176d3]" />
                     <span className="text-[11px] font-bold uppercase tracking-wider text-[#032d60]">
-                      LinkedIn Post Image
+                      {platform} Post Image
                     </span>
-                    <span className="text-[10px] text-[#706e6b]">(Optional · PNG, JPG, WEBP, GIF)</span>
+                    <span className="text-[10px] text-[#706e6b]">{isInstagram ? "Required · Public JPEG, including drafts" : "Optional · PNG, JPG, WEBP, GIF"}</span>
                   </div>
 
-                  {!isLockedPublished ? (
+                  {!isEditorLocked ? (
                     <div className="flex items-center gap-1.5">
                       <input
                         ref={imageInputRef}
@@ -1344,11 +1490,11 @@ export default function TaskPostStudio({
                 </div>
 
                 {imageUrl ? (
-                  isLockedPublished ? (
+                  isActuallyPublished ? (
                     <div className="mt-2 overflow-hidden rounded-md border border-[#dddbda] bg-white">
                       <div className="flex items-center justify-between border-b border-[#ecebea] bg-[#eefaf1] px-3 py-1.5">
                         <span className="text-[11px] font-bold text-[#196b2c]">
-                          Posted Image on LinkedIn{publishedAt ? ` · ${formatDateTimeIST(publishedAt)}` : ""}
+                          Posted Image on {platform}{publishedAt ? ` · ${formatDateTimeIST(publishedAt)}` : ""}
                         </span>
                         <a
                           href={imageUrl}
@@ -1362,7 +1508,7 @@ export default function TaskPostStudio({
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img
                         src={imageUrl}
-                        alt={postTitle || "Posted LinkedIn visual"}
+                        alt={postTitle || `Posted ${platform} visual`}
                         className="max-h-64 w-full bg-[#fafaf9] object-contain p-2"
                       />
                     </div>
@@ -1371,13 +1517,13 @@ export default function TaskPostStudio({
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img
                         src={imageUrl}
-                        alt="Uploaded LinkedIn visual"
+                        alt="Uploaded post visual"
                         className="h-16 w-24 shrink-0 rounded border border-[#dddbda] object-cover"
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
                           <p className="text-[11px] font-semibold text-[#181818]">
-                            Image ready to upload with LinkedIn post
+                            Image ready for {platform}
                           </p>
                           <a
                             href={imageUrl}
@@ -1392,12 +1538,54 @@ export default function TaskPostStudio({
                       </div>
                     </div>
                   )
-                ) : isLockedPublished ? (
+                ) : isActuallyPublished ? (
                   <p className="mt-1.5 text-[11px] italic text-[#706e6b]">
                     Published as a text-only post (no image attached).
                   </p>
                 ) : null}
               </div>
+
+              {isFinalized ? (
+                <div className="flex items-start gap-2 rounded-md border border-blue-200 bg-[#eef4ff] px-3 py-2 text-xs text-[#032d60]">
+                  <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-[#0176d3]" />
+                  <div>
+                    <p className="font-bold">Finalized — Locked &amp; Ready to Schedule or Publish</p>
+                    <p className="text-[11px] text-[#444444]">
+                      Editing is locked so your post stays unchanged. Click <strong>Edit Draft</strong> below if you want to make changes first.
+                    </p>
+                  </div>
+                </div>
+              ) : null}
+
+              {isPendingApproval ? (
+                <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  <Clock size={14} className="mt-0.5 shrink-0 text-amber-700" />
+                  <div>
+                    <p className="font-bold">Waiting for Manager Approval</p>
+                    <p className="text-[11px] text-amber-800">
+                      {approvalAction === "schedule" && scheduledAt
+                        ? `Requested to schedule for ${formatDateTimeIST(scheduledAt)}. A manager must approve in Post for Approval before it goes live.`
+                        : `Submitted for immediate publishing. A manager must approve in Post for Approval before it is posted to ${platform}.`}
+                    </p>
+                  </div>
+                </div>
+              ) : null}
+
+              {isRejected ? (
+                <div className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-[#ba0517]">
+                  <AlertCircle size={14} className="mt-0.5 shrink-0" />
+                  <div>
+                    <p className="font-bold">
+                      Rejected{reviewedByName ? ` by ${reviewedByName}` : ""} — Locked Forever
+                    </p>
+                    <p className="text-[11px]">
+                      {rejectionReason
+                        ? `Reason: ${rejectionReason}`
+                        : "This post was rejected by a manager and can never be published on social media."}
+                    </p>
+                  </div>
+                </div>
+              ) : null}
             </div>
           )}
 
@@ -1414,36 +1602,56 @@ export default function TaskPostStudio({
                 {copiedFlag ? "Copied" : "Copy"}
               </button>
 
-              {!isLockedPublished ? (
+              {isFinalized ? (
                 <button
                   type="button"
                   disabled={saving}
                   onClick={() =>
                     persistPostState({
                       targetStatus: "Draft",
+                      successText: "Moved back to Draft. Editing is now unlocked.",
+                    })
+                  }
+                  title="Move finalized post back to Draft to unlock editing"
+                  className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[#0176d3] bg-white px-3 text-xs font-semibold text-[#0176d3] hover:bg-[#eef4ff] disabled:opacity-50"
+                >
+                  {saving ? <Loader2 size={12} className="animate-spin" /> : <Edit3 size={12} />}
+                  Edit Draft
+                </button>
+              ) : !isHardLocked ? (
+                <button
+                  type="button"
+                  disabled={saving || isDraftAlreadySaved || (!postContent.trim() && !imageUrl)}
+                  onClick={() =>
+                    persistPostState({
+                      targetStatus: "Draft",
                       successText: "Saved post as Draft for this task.",
                     })
                   }
-                  className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[#747474] bg-white px-3 text-xs font-semibold text-[#0176d3] hover:bg-[#f3f3f3] disabled:opacity-50"
+                  className={`inline-flex h-8 items-center gap-1 rounded-full border px-3 text-xs font-semibold transition ${
+                    isDraftAlreadySaved
+                      ? "cursor-default border-emerald-200 bg-emerald-50 text-[#2e844a]"
+                      : "cursor-pointer border-[#0176d3] bg-white text-[#0176d3] hover:bg-[#eef4ff] disabled:cursor-not-allowed disabled:border-[#dddbda] disabled:text-[#706e6b] disabled:opacity-60"
+                  }`}
                 >
-                  {saving ? <Loader2 size={12} className="animate-spin" /> : null}
-                  Save Draft
+                  {saving ? <Loader2 size={12} className="animate-spin" /> : isDraftAlreadySaved ? <Check size={12} /> : null}
+                  {isDraftAlreadySaved ? "Draft Saved" : "Save Draft"}
                 </button>
               ) : null}
 
-              {postStatus !== "Finalized" && !isLockedPublished ? (
+              {!isFinalized && !isHardLocked ? (
                 <button
                   type="button"
                   disabled={saving || !postContent.trim()}
                   onClick={() =>
                     persistPostState({
                       targetStatus: "Finalized",
-                      successText: "Post finalized! You can now schedule it on LinkedIn or publish immediately.",
+                      successText: `Post finalized and locked! Ready to schedule on ${platform} or publish now.`,
                     })
                   }
                   className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full bg-[#0176d3] px-3.5 text-xs font-semibold text-white hover:bg-[#014486] disabled:opacity-50"
                 >
-                  <CheckCircle2 size={12} />
+                  {saving ? <Loader2 size={12} className="animate-spin" /> : <CheckCircle2 size={12} />}
                   Finalize Post
                 </button>
               ) : null}
@@ -1454,26 +1662,26 @@ export default function TaskPostStudio({
                 <>
                   <button
                     type="button"
-                    disabled={saving || publishingNow}
+                    disabled={saving || publishingNow || uploadingImage}
                     onClick={() => handleOpenScheduleModal()}
                     className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-purple-700 px-3.5 text-xs font-semibold text-white transition hover:bg-purple-800 disabled:opacity-50"
                   >
                     <CalendarClock size={12} />
-                    {postStatus === "Scheduled" ? "Reschedule LinkedIn" : "Schedule on LinkedIn"}
+                    {postStatus === "Scheduled" ? `Reschedule ${platform}` : `Schedule on ${platform}`}
                   </button>
                   <button
                     type="button"
-                    disabled={saving || publishingNow}
+                    disabled={saving || publishingNow || uploadingImage}
                     onClick={() => handlePublishNow()}
                     className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-[#0A66C2] px-3.5 text-xs font-semibold text-white transition hover:bg-[#004182] disabled:opacity-50"
                   >
-                    {publishingNow ? <Loader2 size={12} className="animate-spin" /> : <LinkedInIcon size={12} />}
-                    {publishingNow ? "Publishing..." : "Publish Now"}
+                    {publishingNow ? <Loader2 size={12} className="animate-spin" /> : <PlatformIcon size={12} />}
+                    {publishingNow ? "Submitting..." : "Submit for approval"}
                   </button>
                 </>
-              ) : !isLockedPublished ? (
+              ) : !isHardLocked ? (
                 <span className="text-[11px] font-medium text-[#706e6b]">
-                  Finalize post to unlock LinkedIn scheduling
+                  Finalize post to submit for manager approval
                 </span>
               ) : null}
             </div>
@@ -1506,13 +1714,13 @@ export default function TaskPostStudio({
                 <p className="text-xs text-[#706e6b]">
                   {postContent.trim()
                     ? "Chat with AI to adjust hook, length, bullets, tone, or CTA on your draft:"
-                    : "Click Generate Post above or pick/type a prompt to draft a LinkedIn post from this task:"}
+                    : `Click Generate Post above or pick/type a prompt to draft a ${platform} post from this task:`}
                 </p>
                 <div className="flex flex-wrap gap-1.5">
                   {(!postContent.trim()
                     ? [
-                        "Draft a thought-leadership LinkedIn post from this task",
-                        "Write an executive LinkedIn post with 3 key takeaways",
+                        `Draft a thought-leadership ${platform} post from this task`,
+                        `Write an executive ${platform} post with 3 key takeaways`,
                         "Create a storytelling post highlighting client ROI",
                       ]
                     : QUICK_REFINE_CHIPS
@@ -1520,7 +1728,7 @@ export default function TaskPostStudio({
                     <button
                       key={chip}
                       type="button"
-                      disabled={refining || generating || isLockedPublished}
+                      disabled={refining || generating || isEditorLocked}
                       onClick={() => handleRefineChat(chip)}
                       className="cursor-pointer rounded-full border border-[#dddbda] bg-white px-2.5 py-1 text-left text-[11px] font-medium text-[#181818] transition hover:border-[#0176d3] hover:bg-[#eef4ff] hover:text-[#0176d3] disabled:opacity-45"
                     >
@@ -1544,7 +1752,7 @@ export default function TaskPostStudio({
                     <span>{turn.timestamp || ""}</span>
                   </div>
                   <p className="whitespace-pre-wrap leading-relaxed">{turn.content}</p>
-                  {turn.role === "assistant" && turn.revisedContent && !isLockedPublished ? (
+                  {turn.role === "assistant" && turn.revisedContent && !isEditorLocked ? (
                     <div className="mt-2 border-t border-[#f3f3f3] pt-1.5">
                       <button
                         type="button"
@@ -1570,12 +1778,12 @@ export default function TaskPostStudio({
             {(refining || generating) ? (
               <div className="mr-4 flex items-center gap-2 rounded-lg border border-[#dddbda] bg-white px-3 py-2 text-xs text-[#706e6b]">
                 <RefreshCw size={12} className="animate-spin text-[#0176d3]" />
-                {generating ? "Generating LinkedIn post..." : "Refining your LinkedIn post..."}
+                {generating ? `Generating ${platform} post...` : `Refining your ${platform} post...`}
               </div>
             ) : null}
           </div>
 
-          {chatHistory.length > 0 && !isLockedPublished ? (
+          {chatHistory.length > 0 && !isEditorLocked ? (
             <div className="flex shrink-0 flex-wrap gap-1 border-t border-[#f3f3f3] bg-[#fafaf9] px-2.5 py-1.5">
               {QUICK_REFINE_CHIPS.slice(0, 3).map((chip) => (
                 <button
@@ -1600,21 +1808,27 @@ export default function TaskPostStudio({
           >
             <input
               type="text"
-              disabled={refining || generating || isLockedPublished}
+              disabled={refining || generating || isEditorLocked}
               value={chatInput}
               onChange={(e) => setChatInput(e.target.value)}
               placeholder={
-                isLockedPublished
+                isRejected
+                  ? "Rejected posts are locked (click + New above to draft another post)"
+                  : isPendingApproval
+                  ? "Posts awaiting manager approval are locked"
+                  : isFinalized
+                  ? "Finalized posts are locked (click Edit Draft below to edit)"
+                  : isActuallyPublished
                   ? "Published posts are locked (click + New above to draft another post)"
                   : postContent.trim()
                   ? "Ask AI to modify post (e.g., 'Add a question CTA')..."
-                  : "Describe the LinkedIn post you want from this task..."
+                  : `Describe the ${platform} post you want from this task...`
               }
               className="h-8 flex-1 rounded-md border border-[#c9c9c9] bg-white px-2.5 text-xs text-[#181818] outline-none focus:border-[#0176d3] disabled:bg-[#f3f3f3]"
             />
             <button
               type="submit"
-              disabled={refining || generating || !chatInput.trim() || isLockedPublished}
+              disabled={refining || generating || !chatInput.trim() || isEditorLocked}
               className="inline-flex h-8 cursor-pointer items-center justify-center rounded-full bg-[#0176d3] px-3 text-white hover:bg-[#014486] disabled:opacity-45"
             >
               <Send size={12} />
@@ -1639,7 +1853,7 @@ export default function TaskPostStudio({
             <div className="flex items-center justify-between border-b border-[#dddbda] bg-[#fafaf9] px-4 py-2.5">
               <div className="flex items-center gap-2">
                 <CalendarClock size={16} className="text-purple-700" />
-                <h3 className="text-sm font-bold text-[#032d60]">Schedule LinkedIn Post</h3>
+                <h3 className="text-sm font-bold text-[#032d60]">Schedule {platform} Post</h3>
               </div>
               <button
                 type="button"
@@ -1651,24 +1865,24 @@ export default function TaskPostStudio({
             </div>
 
             <form onSubmit={handleConfirmSchedule} className="space-y-3 p-4 text-xs">
-              {!linkedinConnected ? (
+              {!connected ? (
                 <div className="rounded-md border border-amber-300 bg-amber-50 p-2.5 text-amber-900">
-                  <p className="font-semibold">LinkedIn account is not connected yet.</p>
+                  <p className="font-semibold">{platform} account is not connected yet.</p>
                   <p className="mt-0.5 text-[11px]">
-                    Connect your LinkedIn account so the scheduled post publishes automatically when the time arrives.
+                    Connect your {platform} account so the scheduled post publishes automatically when the time arrives.
                   </p>
                   <a
-                    href={`/api/integrations/connect?provider=linkedin&returnTo=${encodeURIComponent(`/tasks/${taskId}?tab=post`)}`}
+                    href={"/platform-integration?provider=" + platform.toLowerCase()} target="_blank" rel="noreferrer"
                     className="mt-2 inline-flex items-center gap-1 rounded-full bg-[#0A66C2] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#004182]"
                   >
-                    <LinkedInIcon size={11} />
-                    Connect LinkedIn Now
+                    <PlatformIcon size={11} />
+                    Connect {platform} Now
                   </a>
                 </div>
               ) : (
                 <div className="flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-semibold text-[#2e844a]">
                   <CheckCircle2 size={13} />
-                  LinkedIn Connected{linkedinName ? ` (${linkedinName})` : ""} — Ready for Auto-Publish
+                  {platform} Connected{accountName ? ` (${accountName})` : ""} — Ready for Auto-Publish
                 </div>
               )}
 

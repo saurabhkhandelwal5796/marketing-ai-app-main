@@ -27,7 +27,7 @@ export default function UserDetailPage() {
   const [sessionUser, setSessionUser] = useState(null);
   const [assignedTasks, setAssignedTasks] = useState([]);
   const [editing, setEditing] = useState(false);
-  const [form, setForm] = useState({ name: "", email: "", role: "User", status: "Active", password: "" });
+  const [form, setForm] = useState({ name: "", email: "", role: "User", status: "Active", is_manager: false, password: "" });
   const canSelfEdit = !!sessionUser?.id && String(sessionUser.id) === String(userId);
   const canManageUser = !!sessionUser?.is_admin;
   const canEditProfile = canManageUser || canSelfEdit;
@@ -51,6 +51,7 @@ export default function UserDetailPage() {
           email: data.user?.email || "",
           role: data.user?.is_admin ? "Admin" : "User",
           status: data.user?.status || "Active",
+          is_manager: Boolean(data.user?.is_manager),
           password: "",
         });
         try {
@@ -153,7 +154,15 @@ export default function UserDetailPage() {
                     </span>
                   ) : null}
                   {user ? (
-                    <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-[#2e844a]">
+                    <span
+                      className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                        (user.status || "Active") === "Active"
+                          ? "border-emerald-200 bg-emerald-50 text-[#2e844a]"
+                          : user.status === "Pending"
+                          ? "border-amber-200 bg-amber-50 text-[#dd7a01]"
+                          : "border-red-200 bg-red-50 text-[#ba0517]"
+                      }`}
+                    >
                       {user.status || "Active"}
                     </span>
                   ) : null}
@@ -281,6 +290,33 @@ export default function UserDetailPage() {
                           </select>
                         ) : (
                           <p className="mt-1 text-xs text-[#181818]">{user.status || "Active"}</p>
+                        )}
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-[#706e6b]">isManager</p>
+                        {editing && canManageUser ? (
+                          <label className="mt-1.5 inline-flex cursor-pointer items-center gap-2 text-xs text-[#181818]">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(form.is_manager)}
+                              onChange={(e) => setForm((p) => ({ ...p, is_manager: e.target.checked }))}
+                              className="h-4 w-4 cursor-pointer accent-[#0176d3]"
+                            />
+                            <span>Approval Manager (Post for Approval access)</span>
+                          </label>
+                        ) : (
+                          <label className="mt-1.5 inline-flex items-center gap-2 text-xs text-[#181818]">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(user.is_manager)}
+                              readOnly
+                              disabled
+                              className="h-4 w-4 accent-[#0176d3]"
+                            />
+                            <span className={user.is_manager ? "font-semibold text-[#0176d3]" : "text-[#706e6b]"}>
+                              {user.is_manager ? "Yes (Manager)" : "No"}
+                            </span>
+                          </label>
                         )}
                       </div>
                       {editing ? (

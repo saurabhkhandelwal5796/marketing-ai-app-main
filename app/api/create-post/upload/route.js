@@ -27,6 +27,19 @@ export async function POST(req) {
     const supabase = getSupabaseServerClient();
     const fileBuffer = Buffer.from(await file.arrayBuffer());
     
+    // Keep public feed photos separate from email documents and attachments.
+    if (formData.get("platform") === "instagram") {
+      if (file.type !== "image/jpeg" || file.size > 8 * 1024 * 1024 ||
+          fileBuffer[0] !== 0xff || fileBuffer[1] !== 0xd8 || fileBuffer[2] !== 0xff) {
+        return NextResponse.json({ error: "Instagram requires a JPEG photo up to 8 MB." }, { status: 400 });
+      }
+      const bucket = supabase.storage.from("social-images");
+      const path = crypto.randomUUID() + ".jpg";
+      const { error } = await bucket.upload(path, fileBuffer, { contentType: "image/jpeg", upsert: false });
+      if (error) throw new Error("Could not store Instagram photo. Check the social-images bucket.");
+      return NextResponse.json({ success: true, url: bucket.getPublicUrl(path).data.publicUrl });
+    }
+
     // Unique file name to avoid collisions
     const fileKey = `${session.id}/${Date.now()}_${file.name}`;
 

@@ -4,12 +4,11 @@ import { getSupabaseServerClient } from "../../../../lib/supabaseServer";
 import {
   deleteTaskPost,
   getTaskPostById,
-  logPostHistory,
-  publishTaskPostNow,
+  submitPostForApproval,
   updateTaskPost,
 } from "../../../../lib/taskPostsStore";
 
-const VALID_STATUSES = new Set(["Draft", "Finalized", "Scheduled", "Published", "Failed"]);
+const VALID_STATUSES = new Set(["Draft", "Finalized", "Pending Approval", "Scheduled"]);
 
 export async function PATCH(req, { params }) {
   try {
@@ -26,11 +25,28 @@ export async function PATCH(req, { params }) {
     if (existing.userId !== session.id && !session.is_admin) {
       return NextResponse.json({ error: "Forbidden." }, { status: 403 });
     }
+    if (existing.status === "Publishing" || existing.status === "Pending Approval") {
+      return NextResponse.json({ error: "This post is already in review or publishing." }, { status: 409 });
+    }
+    if (existing.status === "Rejected" || existing.approvalStatus === "Rejected") {
+      return NextResponse.json(
+        { error: "This post was rejected by a manager and cannot be edited or published." },
+        { status: 403 }
+      );
+    }
+    if (existing.status === "Published") {
+      return NextResponse.json(
+        { error: "Published posts are locked and cannot be edited." },
+        { status: 403 }
+      );
+    }
 
     const body = await req.json().catch(() => ({}));
+    if (body.platform && body.platform !== existing.platform) {
+      return NextResponse.json({ error: "Create a separate post to change platforms." }, { status: 400 });
+    }
     const action = String(body?.action || "");
 
-    // Apply edits first if supplied alongside publish_now
     const nextFields = {};
     if (body.title !== undefined) nextFields.title = String(body.title || "");
     if (body.content !== undefined) nextFields.content = String(body.content || "");
@@ -41,32 +57,15 @@ export async function PATCH(req, { params }) {
     if (body.errorMessage !== undefined) nextFields.errorMessage = String(body.errorMessage || "");
 
     if (action === "publish_now") {
-      const mergedDraft =
-        Object.keys(nextFields).length > 0
-          ? await updateTaskPost(supabase, existing, nextFields)
-          : existing;
-      try {
-        const published = await publishTaskPostNow(supabase, mergedDraft, {
-          sentVia: "Task Record Page",
-        });
-        return NextResponse.json({ post: published, message: "Published to LinkedIn successfully." });
-      } catch (pubErr) {
-        if (pubErr?.connectRequired) {
-          return NextResponse.json(
-            {
-              error: pubErr.message,
-              connectRequired: true,
-              connectUrl: pubErr.connectUrl || "/api/integrations/connect?provider=linkedin",
-            },
-            { status: 428 }
-          );
-        }
-        await updateTaskPost(supabase, mergedDraft, {
-          status: "Failed",
-          errorMessage: pubErr?.message || "LinkedIn publish failed.",
-        }).catch(() => {});
-        throw pubErr;
-      }
+      const submitted = await submitPostForApproval(supabase, { ...existing, ...nextFields }, {
+        requestedAction: "publish_now",
+        requester: session,
+      });
+      return NextResponse.json({
+        post: submitted,
+        pendingApproval: true,
+        message: "Submitted for manager approval. Once approved, it will publish immediately.",
+      });
     }
 
     if (body.status !== undefined) {
@@ -81,49 +80,58 @@ export async function PATCH(req, { params }) {
     }
 
     const effectiveStatus = nextFields.status || existing.status;
+    if (
+      existing.status === "Finalized" &&
+      action !== "publish_now" &&
+      effectiveStatus !== "Draft" &&
+      effectiveStatus !== "Scheduled" &&
+      effectiveStatus !== "Pending Approval"
+    ) {
+      return NextResponse.json(
+        { error: "Finalized posts cannot be edited. Save as Draft first to make edits." },
+        { status: 403 }
+      );
+    }
     const effectiveContent = String(
       nextFields.content !== undefined ? nextFields.content : existing.content || ""
     ).trim();
 
-    if ((effectiveStatus === "Finalized" || effectiveStatus === "Scheduled") && !effectiveContent) {
+    if ((effectiveStatus === "Finalized" || effectiveStatus === "Scheduled" || effectiveStatus === "Pending Approval") && !effectiveContent) {
       return NextResponse.json(
         { error: "Post content cannot be empty before finalizing or scheduling." },
         { status: 400 }
       );
     }
 
-    if (effectiveStatus === "Scheduled") {
+    if (effectiveStatus === "Scheduled" || effectiveStatus === "Pending Approval") {
       const rawAt =
         nextFields.scheduledAt !== undefined ? nextFields.scheduledAt : existing.scheduledAt;
-      const ts = rawAt ? Date.parse(rawAt) : NaN;
-      if (!Number.isFinite(ts) || ts <= Date.now()) {
-        return NextResponse.json(
-          { error: "Please choose a valid future date and time to schedule." },
-          { status: 400 }
-        );
-      }
-      nextFields.scheduledAt = new Date(ts).toISOString();
-      nextFields.errorMessage = "";
+      if (effectiveStatus === "Scheduled" && !rawAt) return NextResponse.json({ error: "Select a scheduled time." }, { status: 400 });
+      const submitted = await submitPostForApproval(supabase, { ...existing, ...nextFields, status: existing.status }, {
+        requestedAction: rawAt ? "schedule" : "publish_now",
+        scheduledAt: rawAt || null,
+        requester: session,
+      });
+      return NextResponse.json({
+        post: submitted,
+        pendingApproval: true,
+        message: rawAt
+          ? "Scheduled post submitted for manager approval."
+          : "Post submitted for manager approval.",
+      });
     }
 
     if (effectiveStatus === "Draft" || effectiveStatus === "Finalized") {
       if (body.scheduledAt === undefined) {
         nextFields.scheduledAt = null;
       }
+      Object.assign(nextFields, { accountId: "", accountName: "", reviewedById: "", reviewedByName: "", reviewedAt: null, requestedAt: null, requestedById: "", requestedByName: "" });
+      nextFields.approvalStatus = "None";
+      nextFields.requestedAction = "";
       nextFields.errorMessage = "";
     }
 
     const updated = await updateTaskPost(supabase, existing, nextFields);
-
-    if (updated.status === "Scheduled" && existing.status !== "Scheduled") {
-      await logPostHistory(supabase, {
-        userId: existing.userId,
-        post: updated,
-        status: "Scheduled",
-        sentVia: "Task Post Scheduler",
-      });
-    }
-
     return NextResponse.json({ post: updated });
   } catch (e) {
     return NextResponse.json({ error: e?.message || "Failed to update post." }, { status: 500 });
@@ -146,7 +154,8 @@ export async function DELETE(_req, { params }) {
       return NextResponse.json({ error: "Forbidden." }, { status: 403 });
     }
 
-    await deleteTaskPost(supabase, id);
+    if (existing.status === "Publishing") return NextResponse.json({ error: "Publishing in progress." }, { status: 409 });
+    await deleteTaskPost(supabase, existing);
     return NextResponse.json({ ok: true });
   } catch (e) {
     return NextResponse.json({ error: e?.message || "Failed to delete post." }, { status: 500 });

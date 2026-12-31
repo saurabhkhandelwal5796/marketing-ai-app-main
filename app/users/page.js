@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ChevronDown, Eye, Pencil, Trash2, UserPlus, Search, Users } from "lucide-react";
+import { ChevronDown, Pencil, Trash2, UserPlus, Search, Users } from "lucide-react";
 import { getCurrentSessionId, getCurrentUserId } from "../../lib/getCurrentUserId";
 import { getClientSession } from "../../lib/sessionClient";
 import SortableHeader from "../../components/SortableHeader";
@@ -49,7 +49,6 @@ export default function UsersPage() {
 
   const [showForm, setShowForm] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
-  const [isViewMode, setIsViewMode] = useState(false);
   const [showRequests, setShowRequests] = useState(false);
   const [requestsLoading, setRequestsLoading] = useState(false);
   const [requestsError, setRequestsError] = useState("");
@@ -60,8 +59,10 @@ export default function UsersPage() {
     password: "",
     role: "User",
     status: "Active",
+    is_manager: false,
   });
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [page, setPage] = useState(1);
@@ -71,6 +72,7 @@ export default function UsersPage() {
   const [sortOrder, setSortOrder] = useState("desc");
 
   const [openActionMenu, setOpenActionMenu] = useState(null);
+  const actionMenuRef = useRef(null);
   const [selectedIds, setSelectedIds] = useState([]);
   const [confirmState, setConfirmState] = useState(null);
   const [confirmLoading, setConfirmLoading] = useState(false);
@@ -95,7 +97,16 @@ export default function UsersPage() {
 
   useEffect(() => {
     if (!openActionMenu) return undefined;
-    const close = () => setOpenActionMenu(null);
+    const close = (e) => {
+      if (e?.type === "mousedown") {
+        const target = e.target;
+        if (actionMenuRef.current?.contains(target)) return;
+        if (target?.closest?.("[data-action-menu-trigger='true']")) return;
+      } else if (e?.type === "scroll" && actionMenuRef.current?.contains(e?.target)) {
+        return;
+      }
+      setOpenActionMenu(null);
+    };
     document.addEventListener("mousedown", close);
     window.addEventListener("scroll", close, true);
     return () => {
@@ -189,7 +200,6 @@ export default function UsersPage() {
           router.replace("/campaigns");
           return;
         }
-        load({ page: 1 });
       } catch {
         setError("Failed to initialize users.");
       }
@@ -223,40 +233,43 @@ export default function UsersPage() {
   }, []);
 
   useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setPage(1);
+      setDebouncedSearch(search);
+    }, 280);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
     if (!sessionUser?.is_admin) return;
-    load({ page, sortBy, sortOrder });
+    load({
+      page,
+      sortBy,
+      sortOrder,
+      search: debouncedSearch,
+      role: roleFilter,
+      status: statusFilter,
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, sortBy, sortOrder]);
+  }, [sessionUser?.is_admin, page, sortBy, sortOrder, debouncedSearch, roleFilter, statusFilter]);
 
   const openCreateForm = () => {
+    setError("");
     setEditingUser(null);
-    setIsViewMode(false);
-    setForm({ name: "", email: "", password: "", role: "User", status: "Active" });
+    setForm({ name: "", email: "", password: "", role: "User", status: "Active", is_manager: false });
     setShowForm(true);
   };
 
   const openEditForm = (user) => {
+    setError("");
     setEditingUser(user);
-    setIsViewMode(false);
     setForm({
       name: user.name || "",
       email: user.email || "",
       password: "",
       role: user.is_admin ? "Admin" : "User",
       status: user.status || "Active",
-    });
-    setShowForm(true);
-  };
-
-  const openViewForm = (user) => {
-    setEditingUser(user);
-    setIsViewMode(true);
-    setForm({
-      name: user.name || "",
-      email: user.email || "",
-      password: "",
-      role: user.is_admin ? "Admin" : "User",
-      status: user.status || "Active",
+      is_manager: Boolean(user.is_manager),
     });
     setShowForm(true);
   };
@@ -401,7 +414,7 @@ export default function UsersPage() {
     if (!source.length) return;
     downloadCsvFile({
       filename: `users-${new Date().toISOString().slice(0, 10)}.csv`,
-      headers: ["User No.", "Name", "Created Date", "Status", "Email", "Role"],
+      headers: ["User No.", "Name", "Created Date", "Status", "Email", "Role", "isManager"],
       rows: source.map((u, idx) => [
         u.auto_number || `USR-${String(idx + 1).padStart(3, "0")}`,
         u.name || "",
@@ -409,6 +422,7 @@ export default function UsersPage() {
         u.status || "Active",
         u.email || "",
         u.is_admin ? "Admin" : "User",
+        u.is_manager ? "Yes" : "No",
       ]),
     });
   };
@@ -551,7 +565,10 @@ export default function UsersPage() {
           <div className="flex shrink-0 flex-wrap items-center gap-2">
             <select
               value={roleFilter}
-              onChange={(e) => setRoleFilter(e.target.value)}
+              onChange={(e) => {
+                setRoleFilter(e.target.value);
+                setPage(1);
+              }}
               className="h-8 rounded-md border border-[#c9c9c9] bg-white px-2.5 text-xs font-medium text-[#181818] outline-none focus:border-[#0176d3]"
             >
               <option value="all">All Roles</option>
@@ -560,22 +577,17 @@ export default function UsersPage() {
             </select>
             <select
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setPage(1);
+              }}
               className="h-8 rounded-md border border-[#c9c9c9] bg-white px-2.5 text-xs font-medium text-[#181818] outline-none focus:border-[#0176d3]"
             >
               <option value="all">All Status</option>
               <option value="Active">Active</option>
-              <option value="Inactive">Inactive</option>
+              <option value="Pending">Pending</option>
+              <option value="Rejected">Rejected</option>
             </select>
-            <button
-              onClick={() => {
-                setPage(1);
-                load({ page: 1, search, role: roleFilter, status: statusFilter });
-              }}
-              className="h-8 rounded-full bg-[#0176d3] px-4 text-xs font-semibold text-white hover:bg-[#014486]"
-            >
-              Apply
-            </button>
           </div>
         </div>
 
@@ -619,6 +631,7 @@ export default function UsersPage() {
                   <SortableHeader label="Status" sortKey="status" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
                   <SortableHeader label="Email" sortKey="email" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
                   <SortableHeader label="Role" sortKey="is_admin" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
+                  <th>isManager</th>
                   <th className="text-right">Action</th>
                 </tr>
               </thead>
@@ -678,9 +691,39 @@ export default function UsersPage() {
                           {u.is_admin ? "Admin" : "User"}
                         </span>
                       </td>
+                      <td>
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(u.is_manager)}
+                            onChange={async (e) => {
+                              const checked = e.target.checked;
+                              setUsers((prev) => prev.map((row) => (row.id === u.id ? { ...row, is_manager: checked } : row)));
+                              try {
+                                const res = await fetch(`/api/users/${u.id}`, {
+                                  method: "PATCH",
+                                  headers: { "Content-Type": "application/json" },
+                                  body: JSON.stringify({ is_manager: checked }),
+                                });
+                                const data = await res.json();
+                                if (!res.ok || data?.error) throw new Error(data?.error || "Failed to update isManager.");
+                              } catch (err) {
+                                setUsers((prev) => prev.map((row) => (row.id === u.id ? { ...row, is_manager: !checked } : row)));
+                                setError(err?.message || "Failed to update isManager.");
+                              }
+                            }}
+                            className="h-3.5 w-3.5 cursor-pointer accent-[#0176d3]"
+                            aria-label={`Toggle isManager for ${u.name}`}
+                          />
+                          <span className={u.is_manager ? "font-semibold text-[#0176d3]" : "text-[#706e6b]"}>
+                            {u.is_manager ? "Manager" : "—"}
+                          </span>
+                        </label>
+                      </td>
                       <td className="text-right" onClick={(e) => e.stopPropagation()}>
                         <button
                           type="button"
+                          data-action-menu-trigger="true"
                           onClick={(e) => {
                             e.stopPropagation();
                             if (openActionMenu?.user?.id === u.id) {
@@ -785,11 +828,16 @@ export default function UsersPage() {
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-sm">
           <form onSubmit={onSave} className="w-full max-w-lg space-y-5 rounded-2xl bg-white p-6 shadow-xl animate-in zoom-in-95">
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
-              <h3 className="text-lg font-bold text-slate-900">{isViewMode ? "View User" : editingUser ? "Edit User" : "Create User"}</h3>
+              <h3 className="text-lg font-bold text-slate-900">{editingUser ? "Edit User" : "Create User"}</h3>
               <button type="button" onClick={() => setShowForm(false)} className="rounded-lg p-2 text-slate-400 hover:bg-slate-50 hover:text-slate-600">
                 Close
               </button>
             </div>
+            {error ? (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-[#ba0517]">
+                {error}
+              </div>
+            ) : null}
             
             <div className="space-y-4">
               <label className="block text-sm font-medium text-slate-700">
@@ -798,8 +846,7 @@ export default function UsersPage() {
                   value={form.name}
                   onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
                   required
-                  disabled={isViewMode}
-                  className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm outline-none transition-all focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-50 disabled:text-slate-500"
+                  className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm outline-none transition-all focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
                 />
               </label>
               <label className="block text-sm font-medium text-slate-700">
@@ -809,20 +856,18 @@ export default function UsersPage() {
                   value={form.email}
                   onChange={(e) => setForm((p) => ({ ...p, email: e.target.value }))}
                   required
-                  disabled={isViewMode}
-                  className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm outline-none transition-all focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-50 disabled:text-slate-500"
+                  className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm outline-none transition-all focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
                 />
               </label>
               <label className="block text-sm font-medium text-slate-700">
                 Password {editingUser && <span className="text-xs text-slate-400 font-normal">(Leave blank to keep current)</span>}
                 <input
                   type="password"
-                  value={isViewMode ? "********" : form.password}
+                  value={form.password}
                   onChange={(e) => setForm((p) => ({ ...p, password: e.target.value }))}
-                  required={!editingUser && !isViewMode}
+                  required={!editingUser}
                   minLength={8}
-                  disabled={isViewMode}
-                  className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm outline-none transition-all focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-50 disabled:text-slate-500"
+                  className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm outline-none transition-all focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
                 />
               </label>
               <div className="grid grid-cols-2 gap-4">
@@ -831,8 +876,7 @@ export default function UsersPage() {
                   <select
                     value={form.role}
                     onChange={(e) => setForm((p) => ({ ...p, role: e.target.value }))}
-                    disabled={isViewMode}
-                    className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-50 disabled:text-slate-500"
+                    className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
                   >
                     <option value="User">User</option>
                     <option value="Admin">Admin</option>
@@ -843,8 +887,7 @@ export default function UsersPage() {
                   <select
                     value={form.status}
                     onChange={(e) => setForm((p) => ({ ...p, status: e.target.value }))}
-                    disabled={isViewMode}
-                    className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-50 disabled:text-slate-500"
+                    className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
                   >
                     <option value="Active">Active</option>
                     <option value="Pending">Pending</option>
@@ -852,25 +895,37 @@ export default function UsersPage() {
                   </select>
                 </label>
               </div>
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-sm text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.is_manager)}
+                  onChange={(e) => setForm((p) => ({ ...p, is_manager: e.target.checked }))}
+                  className="mt-0.5 h-4 w-4 cursor-pointer accent-[#0176d3]"
+                />
+                <span>
+                  <span className="block font-semibold text-slate-900">isManager</span>
+                  <span className="block text-xs text-slate-500">
+                    Grants access to the Post for Approval tab to approve or reject scheduled/published social posts.
+                  </span>
+                </span>
+              </label>
             </div>
 
             <div className="flex gap-3 pt-2 border-t border-slate-100">
               <button
                 type="button"
                 onClick={() => setShowForm(false)}
-                className={`rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 ${isViewMode ? "w-full" : "w-1/2"}`}
+                className="w-1/2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50"
               >
-                {isViewMode ? "Close" : "Cancel"}
+                Cancel
               </button>
-              {!isViewMode && (
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="w-1/2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-semibold text-white shadow-sm transition-all hover:bg-slate-800 disabled:opacity-50"
-                >
-                  {submitting ? "Saving..." : editingUser ? "Update User" : "Create User"}
-                </button>
-              )}
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-1/2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-semibold text-white shadow-sm transition-all hover:bg-slate-800 disabled:opacity-50"
+              >
+                {submitting ? "Saving..." : editingUser ? "Update User" : "Create User"}
+              </button>
             </div>
           </form>
         </div>
@@ -988,7 +1043,11 @@ export default function UsersPage() {
 
       {openActionMenu?.user ? (
         <div
-          onMouseDown={(e) => e.stopPropagation()}
+          ref={actionMenuRef}
+          onMouseDown={(e) => {
+            e.stopPropagation();
+            e.nativeEvent?.stopImmediatePropagation?.();
+          }}
           style={{
             top:
               typeof window !== "undefined"
@@ -1000,19 +1059,6 @@ export default function UsersPage() {
           role="menu"
           aria-label="User actions"
         >
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              const target = openActionMenu.user;
-              setOpenActionMenu(null);
-              openViewForm(target);
-            }}
-            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs font-medium text-[#181818] hover:bg-[#eef4ff] hover:text-[#0176d3]"
-          >
-            <Eye size={13} className="text-[#706e6b]" />
-            <span>View User</span>
-          </button>
           <button
             type="button"
             role="menuitem"

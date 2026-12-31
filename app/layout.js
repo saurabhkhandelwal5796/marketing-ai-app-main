@@ -14,7 +14,7 @@ const geistMono = Geist_Mono({
 
 export const metadata = {
   title: "Marketing AI Studio",
-  description: "Professional AI-generated campaigns for Email, WhatsApp, and LinkedIn.",
+  description: "Professional AI-generated campaigns for Email, WhatsApp, LinkedIn, and Instagram.",
 };
 
 export default function RootLayout({ children }) {

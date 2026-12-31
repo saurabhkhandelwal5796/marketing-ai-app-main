@@ -5,10 +5,12 @@ import { getLinkedInCredentials } from "../../../lib/linkedinPublish";
 import {
   createTaskPost,
   listTaskPosts,
+  listStandaloneApprovalPosts,
   logPostHistory,
 } from "../../../lib/taskPostsStore";
+import { notifyManagersForApproval } from "../../../lib/notificationsStore";
 
-const VALID_STATUSES = new Set(["Draft", "Finalized", "Scheduled", "Published", "Failed"]);
+const VALID_STATUSES = new Set(["Draft", "Finalized", "Pending Approval", "Scheduled"]);
 
 export async function GET(req) {
   try {
@@ -30,6 +32,10 @@ export async function GET(req) {
       getLinkedInCredentials(supabase, session.id),
     ]);
 
+    if (!taskId && searchParams.get("includeStandalone") === "1") {
+      posts.push(...await listStandaloneApprovalPosts(supabase, { userId: session.id, isAdmin: !!session.is_admin, status }));
+      posts.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+    }
     return NextResponse.json({
       posts,
       linkedinConnected: Boolean(liCreds?.accessToken),
@@ -51,9 +57,9 @@ export async function POST(req) {
       return NextResponse.json({ error: "taskId is required." }, { status: 400 });
     }
 
-    const status = VALID_STATUSES.has(body?.status) ? body.status : "Draft";
+    const requestedStatus = VALID_STATUSES.has(body?.status) ? body.status : "Draft";
     const content = String(body?.content || "").trim();
-    if ((status === "Finalized" || status === "Scheduled") && !content) {
+    if ((requestedStatus === "Finalized" || requestedStatus === "Scheduled" || requestedStatus === "Pending Approval") && !content) {
       return NextResponse.json(
         { error: "Post content cannot be empty before finalizing or scheduling." },
         { status: 400 }
@@ -61,44 +67,61 @@ export async function POST(req) {
     }
 
     let scheduledAt = body?.scheduledAt ? String(body.scheduledAt) : null;
-    if (status === "Scheduled") {
+    const isScheduleRequest = requestedStatus === "Scheduled" || (requestedStatus === "Pending Approval" && Boolean(scheduledAt));
+    if (isScheduleRequest) {
       const ts = scheduledAt ? Date.parse(scheduledAt) : NaN;
       if (!Number.isFinite(ts) || ts <= Date.now()) {
         return NextResponse.json(
-          { error: "Please select a future date and time to schedule the LinkedIn post." },
+          { error: "Please select a future date and time to schedule the post." },
           { status: 400 }
         );
       }
       scheduledAt = new Date(ts).toISOString();
     }
 
+    const effectiveStatus = requestedStatus === "Scheduled" ? "Pending Approval" : requestedStatus;
+    const nowIso = new Date().toISOString();
+
     const supabase = getSupabaseServerClient();
+    const milestone = taskId.startsWith("milestone:");
+    const { data: task, error: taskError } = await supabase
+      .from(milestone ? "milestone_tasks" : "tasks")
+      .select(milestone ? "title,milestone_id,milestones!inner(campaign_id)" : "title,campaign_id")
+      .eq("id", milestone ? taskId.slice("milestone:".length) : taskId)
+      .maybeSingle();
+    if (taskError || !task) return NextResponse.json({ error: "Linked task could not be loaded." }, { status: 404 });
     const post = await createTaskPost(supabase, {
       userId: session.id,
       taskId,
       taskAutoNumber: String(body?.taskAutoNumber || ""),
-      taskTitle: String(body?.taskTitle || ""),
-      campaignId: body?.campaignId || null,
-      milestoneId: body?.milestoneId || null,
+      taskTitle: task.title || "",
+      campaignId: task.milestones?.campaign_id || task.campaign_id || null,
+      milestoneId: task.milestone_id || null,
       platform: String(body?.platform || "LinkedIn"),
-      title: String(body?.title || body?.taskTitle || "LinkedIn Post"),
+      title: String(body?.title || body?.taskTitle || (body.platform || "LinkedIn") + " Post"),
       content,
       imageUrl: String(body?.imageUrl || ""),
       hashtags: Array.isArray(body?.hashtags) ? body.hashtags : [],
       aiPrompt: String(body?.aiPrompt || ""),
       chatHistory: Array.isArray(body?.chatHistory) ? body.chatHistory : [],
-      status,
+      status: effectiveStatus,
       scheduledAt,
       createdBy: session.name || session.email || "",
+      approvalStatus: effectiveStatus === "Pending Approval" ? "Pending" : "None",
+      requestedAction: effectiveStatus === "Pending Approval" ? (isScheduleRequest ? "schedule" : "publish_now") : "",
+      requestedById: effectiveStatus === "Pending Approval" ? String(session.id) : "",
+      requestedByName: effectiveStatus === "Pending Approval" ? String(session.name || session.email || "") : "",
+      requestedAt: effectiveStatus === "Pending Approval" ? nowIso : null,
     });
 
-    if (status === "Scheduled") {
+    if (effectiveStatus === "Pending Approval") {
       await logPostHistory(supabase, {
         userId: session.id,
         post,
-        status: "Scheduled",
-        sentVia: "Task Post Scheduler",
+        status: "Pending Approval",
+        sentVia: "Submitted for Manager Approval",
       });
+      await notifyManagersForApproval(supabase, post, { actor: session });
     }
 
     return NextResponse.json({ post });

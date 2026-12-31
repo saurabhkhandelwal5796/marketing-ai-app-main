@@ -20,6 +20,7 @@ import ThinkingDisplay from "../ThinkingDisplay";
 const TASK_TYPES = [
   "Generic Task",
   "LinkedIn Post",
+  "Instagram Post",
   "Social Media Post",
   "Blog Post",
   "Marketing Video",

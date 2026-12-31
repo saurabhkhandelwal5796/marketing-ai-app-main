@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import { instagramImageFile } from "../../lib/instagramImage";
+
+import { useEffect, useEffectEvent, useMemo, useRef, useState, useCallback } from "react";
 import { signIn } from "next-auth/react";
 import { getClientSession } from "../../lib/sessionClient";
 import {
@@ -29,8 +31,11 @@ import {
   X,
   CheckCircle2,
   AlertCircle,
+  CalendarClock,
+  Image as ImageIcon,
   Inbox,
   Eye,
+  Loader2,
   RefreshCw,
   Users,
   Check,
@@ -289,7 +294,7 @@ export default function CreatePostPage({ initialInput = "", embedded = false }) 
     const text = contentObj?.content || '';
     navigator.clipboard.writeText(text).catch(() => {});
     showToast('LinkedIn content copied successfully. Press Ctrl+V in the LinkedIn post composer.');
-    logHistoryEvent('LinkedIn', text, '', 'Posted to LinkedIn');
+    logHistoryEvent('LinkedIn', text, '', 'Copied');
     logAuditAction('Generated Content Archive', { typeId: 'linkedin_post', typeLabel: 'LinkedIn', content: text, subject: '', action: 'copied_posted' });
     window.open('https://www.linkedin.com/', '_blank');
   };
@@ -684,6 +689,10 @@ export default function CreatePostPage({ initialInput = "", embedded = false }) 
   const attachmentInputRef = useRef(null);
   const emailListInputRef = useRef(null);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const [uploadingSocialImageType, setUploadingSocialImageType] = useState("");
+  const [socialScheduleTarget, setSocialScheduleTarget] = useState(null);
+  const [scheduleDate, setScheduleDate] = useState("");
+  const [scheduleTime, setScheduleTime] = useState("");
   const [recipientFile, setRecipientFile] = useState(null);
   const [recipientFileEmails, setRecipientFileEmails] = useState([]);
   const recipientFileInputRef = useRef(null);
@@ -903,12 +912,11 @@ export default function CreatePostPage({ initialInput = "", embedded = false }) 
 }, []);
 
 useEffect(() => {
-  if (!useTemplate) return;
   fetch("/api/email-templates?pageSize=50")
     .then((r) => r.json())
     .then((d) => setEmailTemplates(Array.isArray(d?.templates) ? d.templates : []))
     .catch(() => {});
-}, [useTemplate]);
+}, []);
 
   // Helper to persist every sent email into React state, localStorage, and Supabase DB
   const saveEmailToHistory = async (record) => {
@@ -974,11 +982,21 @@ useEffect(() => {
       const data = await res.json();
       
       const records = data.records || [];
+      // Match submissions by record ID. One platform may already have a new
+      // draft while the other is still awaiting a manager decision.
+      const byId = new Map(records.map(row => [row.id, row]));
+      setContentByType(previous => {
+        const next = { ...previous };
+        for (const key of ["instagram_post", "linkedin_post"]) {
+          const card = previous[key];
+          const row = byId.get(card?.postId);
+          if (row && row.type === key) {
+            next[key] = { ...card, workflowStatus: row.status, scheduledAt: row.recipient_name || null };
+          }
+        }
+        return next;
+      });
       
-      console.log("Logged User ID:", currentUser?.id || "unknown");
-      console.log("Records Retrieved:", records.length);
-      console.log("Supabase Query Result:", JSON.stringify(records));
-
       // 1. Map email campaign records
       const emails = records
         .filter(r => r.type === "email_campaign" || r.type === "newsletter" || r.platform === "Gmail" || r.platform === "Outlook")
@@ -1012,6 +1030,7 @@ useEffect(() => {
           id: r.id,
           typeId: r.type,
           typeLabel: r.platform,
+          status: r.status,
           content: r.content,
           subject: r.subject || "",
           timestamp: r.created_at || new Date().toISOString()
@@ -1026,7 +1045,7 @@ useEffect(() => {
       setLoadingEmailHistory(false);
       setLoadingRecentActivity(false);
     }
-  }, [currentUser]);
+  }, []);
 
   // Fetch Sent Email History from local storage + API + Campaign Emails
   const fetchEmailHistory = fetchCampaignAndPostHistory;
@@ -1261,7 +1280,13 @@ useEffect(() => {
   const fetchRecentActivity = fetchCampaignAndPostHistory;
 
   useEffect(() => {
-    fetchRecentActivity();
+    const refresh = () => fetchRecentActivity();
+    window.addEventListener("task-post-published", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      window.removeEventListener("task-post-published", refresh);
+      window.removeEventListener("focus", refresh);
+    };
   }, [fetchRecentActivity]);
 
   const logGeneratedContentToDb = async (typeId, typeLabel, content, subject) => {
@@ -1516,6 +1541,11 @@ useEffect(() => {
       });
       const mediaData = await mediaRes.json();
       if (!mediaRes.ok || mediaData?.error) throw new Error(mediaData?.error || "Failed to generate image.");
+      if (activeType === "instagram_post") {
+        const photo = await instagramImageFile(mediaData?.media?.[0]?.url);
+        await handleSocialImageUpload(activeType, photo, true);
+        return;
+      }
       setContentByType((prev) => ({
         ...prev,
         [activeType]: {
@@ -1536,14 +1566,22 @@ useEffect(() => {
 
 
 
+  const startPlatformPost = useEffectEvent(typeId => handleResetPlatformPost(typeId));
   useEffect(() => {
     let mounted = true;
-    
+
     const initStatus = async () => {
       await loadIntegrationsStatus();
       
       if (mounted) {
         const params = new URLSearchParams(window.location.search);
+        const compose = params.get("compose");
+        if (compose === "instagram" || compose === "linkedin") {
+          const typeId = compose + "_post";
+          startPlatformPost(typeId);
+          setActiveEditorTab(typeId);
+          window.history.replaceState({}, document.title, window.location.pathname);
+        }
         const connectedProvider = params.get("connected");
         const errorMsg = params.get("error");
 
@@ -1623,7 +1661,9 @@ useEffect(() => {
       // Platform selection and content generation happen after explicit confirmation.
       setSelectedTypes([]);
       setActiveType("");
-      setContentByType({});
+      setContentByType(previous => Object.fromEntries(
+        Object.entries(previous).filter(([key]) => ["linkedin_post", "instagram_post"].includes(key))
+      ));
       setImagePrompt(input.trim());
       setMessage(isRefresh ? "Platform strategy updated with fresh suggestions." : "");
     } catch (e) {
@@ -1658,7 +1698,7 @@ useEffect(() => {
       });
       const data2 = await res2.json();
       if (!res2.ok || data2?.error) throw new Error(data2?.error || "Failed to regenerate content.");
-      const next = { ...contentByType };
+      const next = {};
       const nowTime = new Date().toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
       for (const item of (data2.contents || [])) {
         const hashtagsText = Array.isArray(item.hashtags) && item.hashtags.length ? `\n\n${item.hashtags.join(" ")}` : "";
@@ -1674,7 +1714,7 @@ useEffect(() => {
         };
         await logGeneratedContentToDb(item.typeId, item.typeLabel, finalContent, finalSubject);
       }
-      setContentByType(next);
+      setContentByType(previous => mergeGeneratedCards(previous, next));
     } catch (e) {
       if (e?.name === "AbortError") return;
       setMessage(e?.message || "Failed to regenerate.");
@@ -1780,7 +1820,7 @@ if (useTemplate && emailSelected && selectedTemplateId) {
     //   };
     // });
     //Added
-    const next = {};  // ← Start fresh instead of spreading old contentByType
+    const next = {};
     const nowTime = new Date().toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
     
     for (const item of (data2.contents || [])) {
@@ -1792,13 +1832,20 @@ if (useTemplate && emailSelected && selectedTemplateId) {
             .filter((f) => f.name && f.dataUrl)
         : [];
       
-      const finalContent = `${item.main || ""}${hashtagsText}`.trim();
-      const finalSubject = item.subject || "";
-      
+      const tplSubject = matchedTemplate ? String(matchedTemplate.subject || "").trim() : "";
+      const tplBody = matchedTemplate ? String(matchedTemplate.body || "").trim() : "";
+
+      const finalContent =
+        isEmailType && tplBody ? tplBody : `${item.main || ""}${hashtagsText}`.trim();
+      const finalSubject =
+        isEmailType && tplSubject ? tplSubject : item.subject || "";
+
       next[item.typeId] = {
         typeLabel: item.typeLabel,
         content: finalContent,
         subject: finalSubject,
+        templateId: isEmailType && matchedTemplate ? String(matchedTemplate.id || "") : "",
+        templateName: isEmailType && matchedTemplate ? String(matchedTemplate.name || "") : "",
         imageUrl: contentByType[item.typeId]?.imageUrl || "",  // Keep image if exists
         attachments: autoAttachments,  // Fresh attachments from new template match
         generatedAt: nowTime,
@@ -1809,7 +1856,7 @@ if (useTemplate && emailSelected && selectedTemplateId) {
       await logGeneratedContentToDb(item.typeId, item.typeLabel, finalContent, finalSubject);
     }
     
-    setContentByType(next);
+    setContentByType(previous => mergeGeneratedCards(previous, next, true));
     if (matchedTemplate && emailSelected) setMatchedTemplateName(String(matchedTemplate.name || ""));
     if (!selectedTypes.includes(activeType)) setActiveType(selectedTypes[0] || "");
   } catch (e) {
@@ -1845,6 +1892,11 @@ if (useTemplate && emailSelected && selectedTemplateId) {
       });
       const mediaData = await mediaRes.json();
       if (!mediaRes.ok || mediaData?.error) throw new Error(mediaData?.error || "Failed to generate image.");
+      if (activeType === "instagram_post") {
+        const photo = await instagramImageFile(mediaData?.media?.[0]?.url);
+        await handleSocialImageUpload(activeType, photo, true);
+        return;
+      }
       setContentByType((prev) => ({
         ...prev,
         [activeType]: {
@@ -2035,25 +2087,313 @@ if (useTemplate && emailSelected && selectedTemplateId) {
     }
   };
 
-  const updateWorkflowStatus = (typeId, newStatus) => {
+  const updateWorkflowStatus = (typeId, newStatus, extraFields = {}) => {
     setContentByType(prev => {
       if (!prev[typeId]) return prev;
       return {
         ...prev,
         [typeId]: {
           ...prev[typeId],
+          ...extraFields,
           workflowStatus: newStatus,
           lastModified: new Date().toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
         }
       };
     });
   };
-  const submitPostAction = async (mode) => {
+
+  const applyEmailTemplateToCard = (typeId, templateId) => {
+    const tpl = emailTemplates.find((t) => String(t.id) === String(templateId));
+    if (!tpl) {
+      setContentByType((prev) => ({
+        ...prev,
+        [typeId]: { ...(prev[typeId] || {}), templateId: "", templateName: "" },
+      }));
+      return;
+    }
+    const tplAttachments = (Array.isArray(tpl.case_studies) ? tpl.case_studies : [])
+      .map((f) => ({
+        name: String(f?.name || "").trim(),
+        type: String(f?.type || "application/octet-stream"),
+        size: Number(f?.size || 0),
+        dataUrl: String(f?.dataUrl || "").trim(),
+        fromTemplate: true,
+      }))
+      .filter((f) => f.name && f.dataUrl);
+
+    setContentByType((prev) => {
+      const existing = prev[typeId] || {};
+      const customAttachments = (existing.attachments || []).filter((a) => !a?.fromTemplate);
+      return {
+        ...prev,
+        [typeId]: {
+          ...existing,
+          templateId: String(tpl.id),
+          templateName: String(tpl.name || ""),
+          subject: String(tpl.subject || "").trim() || existing.subject || "",
+          content: String(tpl.body || "").trim() || existing.content || "",
+          attachments: [...tplAttachments, ...customAttachments],
+          lastModified: new Date().toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }),
+        },
+      };
+    });
+    showToast(`Pre-filled subject, body & attachments from template "${tpl.name}".`);
+  };
+
+  const renderEmailTemplatePicker = (typeId, contentObj, locked) => {
+    if ((typeId !== "email_campaign" && typeId !== "newsletter") || emailTemplates.length === 0) {
+      return null;
+    }
+    return (
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2">
+        <div className="flex items-center gap-1.5">
+          <Mail size={13} className="text-[#0176d3]" />
+          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+            Email Template
+          </span>
+          {contentObj?.templateName ? (
+            <span className="rounded-full bg-[#eef4ff] px-2 py-0.5 text-[10px] font-semibold text-[#0176d3]">
+              {contentObj.templateName}
+            </span>
+          ) : null}
+        </div>
+        <select
+          disabled={locked}
+          value={contentObj?.templateId || ""}
+          onChange={(e) => applyEmailTemplateToCard(typeId, e.target.value)}
+          className="h-7 rounded-md border border-slate-300 bg-white px-2 text-xs font-medium text-slate-800 outline-none focus:border-[#0176d3] disabled:bg-slate-100"
+        >
+          <option value="">-- Choose template to pre-fill Subject, Body & Attachments --</option>
+          {emailTemplates.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.auto_number ? `${t.auto_number} · ` : ""}
+              {t.name}
+            </option>
+          ))}
+        </select>
+      </div>
+    );
+  };
+
+  const isCardLocked = (contentObj) => {
+    const s = String(contentObj?.workflowStatus || "Draft");
+    return Boolean(contentObj?.postId) || s === "Pending Approval" || s === "Scheduled" || s === "Published";
+  };
+
+  const mergeGeneratedCards = (previous, generated, bulk = false) => {
+    const next = bulk ? Object.fromEntries(Object.entries(previous).filter(([key]) => ["linkedin_post", "instagram_post"].includes(key))) : { ...previous };
+    for (const [key, value] of Object.entries(generated)) {
+      if (!isCardLocked(previous[key])) next[key] = value;
+    }
+    return next;
+  };
+
+  const handleResetPlatformPost = (typeId) => {
+    if (!typeId) return;
+    const nowTime = new Date().toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+    const label = PLATFORM_META[typeId]?.label || (typeId === "facebook_post" ? "Facebook" : typeId);
+    setContentByType((prev) => ({
+      ...prev,
+      [typeId]: {
+        typeLabel: label,
+        subject: "",
+        content: "",
+        toAddress: "",
+        ccAddress: "",
+        bccAddress: "",
+        imageUrl: "",
+        attachments: [],
+        workflowStatus: "Draft",
+        scheduledAt: null,
+        generatedAt: nowTime,
+        lastModified: nowTime,
+      },
+    }));
+    setSelectedTypes((prev) => (prev.includes(typeId) ? prev : [...prev, typeId]));
+    setActiveType(typeId);
+    if (activeEditorTab !== "all") {
+      setActiveEditorTab(typeId);
+    }
+    showToast(`Started a new ${label} post.`);
+  };
+
+  const handleStartNewCampaign = () => {
+    setInput("");
+    setSuggestions([]);
+    setSelectedTypes([]);
+    setContentByType({});
+    setActiveType("");
+    setActiveEditorTab("all");
+    setUseTemplate(false);
+    setSelectedTemplateId("");
+    setSocialScheduleTarget(null);
+    setMessage("");
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+    showToast("Cleared workspace — enter a new goal or pick a platform tab to start a new post.");
+  };
+
+  const handleSocialImageUpload = async (typeId, file, prepared = false) => {
+    if (!typeId || !file) return;
+    if (isCardLocked(contentByType?.[typeId])) {
+      setMessage("This post is already submitted/scheduled and cannot be edited.");
+      return;
+    }
+    if (!/^image\/(png|jpeg|jpg|webp|gif)$/i.test(file.type || "")) {
+      setMessage("Please select a PNG, JPG, WEBP, or GIF image.");
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setMessage("Image exceeds the 10 MB upload limit.");
+      return;
+    }
+
+    setUploadingSocialImageType(typeId);
+    setMessage("");
+    try {
+      const formData = new FormData();
+      if (typeId === "instagram_post") formData.set("platform", "instagram");
+      formData.append("file", typeId === "instagram_post" && !prepared ? await instagramImageFile(file) : file);
+      const res = await fetch("/api/create-post/upload", { method: "POST", body: formData });
+      const data = await res.json();
+      if (!res.ok || !data?.url) throw new Error(data?.error || "Failed to upload image.");
+      setContentByType((prev) => ({
+        ...prev,
+        [typeId]: {
+          ...(prev[typeId] || {}),
+          imageUrl: data.url,
+          lastModified: new Date().toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }),
+        },
+      }));
+      showToast(`Image "${file.name}" attached to ${PLATFORM_META[typeId]?.label || "post"}.`);
+    } catch (e) {
+      setMessage(e?.message || "Failed to upload image.");
+    } finally {
+      setUploadingSocialImageType("");
+    }
+  };
+
+  const getSocialProviderKey = (typeId) =>
+    typeId === "linkedin_post"
+      ? "linkedin"
+      : typeId === "instagram_post"
+      ? "instagram"
+      : typeId === "facebook_post"
+      ? "facebook"
+      : "";
+
+  const openSocialScheduleModal = (typeId) => {
+    const provider = getSocialProviderKey(typeId);
+    const label = PLATFORM_META[typeId]?.label || (provider === "facebook" ? "Facebook" : provider);
+    if (!provider) return;
+    if (!configuredProviders[provider]) {
+      setMessage("Publishing API not configured.");
+      return;
+    }
+    const isConnected =
+      provider === "linkedin"
+        ? linkedinConnected
+        : provider === "instagram"
+        ? instagramConnected
+        : provider === "facebook"
+        ? facebookConnected
+        : false;
+    if (!isConnected) {
+      setMessage(`Please connect your ${label} account first.`);
+      return;
+    }
+    if (!String(contentByType?.[typeId]?.content || "").trim()) {
+      setMessage(`Write or generate ${label} content before scheduling.`);
+      return;
+    }
+
+    const existingSched = contentByType?.[typeId]?.scheduledAt;
+    const base = existingSched && !Number.isNaN(Date.parse(existingSched))
+      ? new Date(existingSched)
+      : new Date(Date.now() + 30 * 60000);
+    setScheduleDate(
+      `${base.getFullYear()}-${String(base.getMonth() + 1).padStart(2, "0")}-${String(base.getDate()).padStart(2, "0")}`
+    );
+    setScheduleTime(`${String(base.getHours()).padStart(2, "0")}:${String(base.getMinutes()).padStart(2, "0")}`);
+    setSocialScheduleTarget({ typeId, provider, label });
+  };
+
+  const applySocialSchedulePreset = (preset) => {
+    const now = new Date();
+    let target = new Date(now.getTime() + 30 * 60000);
+    if (preset === "15m") target = new Date(now.getTime() + 15 * 60000);
+    else if (preset === "1h") target = new Date(now.getTime() + 60 * 60000);
+    else if (preset === "tomorrow_morning") {
+      target = new Date(now);
+      target.setDate(target.getDate() + 1);
+      target.setHours(10, 0, 0, 0);
+    } else if (preset === "next_mon") {
+      target = new Date(now);
+      const day = target.getDay();
+      const diff = day === 1 ? 7 : (8 - day) % 7 || 7;
+      target.setDate(target.getDate() + diff);
+      target.setHours(9, 30, 0, 0);
+    }
+    setScheduleDate(
+      `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, "0")}-${String(target.getDate()).padStart(2, "0")}`
+    );
+    setScheduleTime(`${String(target.getHours()).padStart(2, "0")}:${String(target.getMinutes()).padStart(2, "0")}`);
+  };
+
+  const handleConfirmSocialSchedule = async (e) => {
+    e.preventDefault();
+    if (!socialScheduleTarget) return;
+    if (!scheduleDate || !scheduleTime) {
+      setMessage("Please select both date and time.");
+      return;
+    }
+    const localDt = new Date(`${scheduleDate}T${scheduleTime}:00`);
+    if (Number.isNaN(localDt.getTime()) || localDt.getTime() <= Date.now()) {
+      setMessage("Scheduled date and time must be in the future.");
+      return;
+    }
+    const ok = await submitPostAction("schedule_social", {
+      typeId: socialScheduleTarget.typeId,
+      platform: socialScheduleTarget.label,
+      scheduledAt: localDt.toISOString(),
+    });
+    if (ok) {
+      setSocialScheduleTarget(null);
+    }
+  };
+
+  const submitPostAction = async (mode, extra = {}) => {
     setSubmittingPost(true);
     setMessage("");
-    const typeId = mode === "post_linkedin" ? "linkedin_post" : mode === "post_instagram" ? "instagram_post" : mode === "post_facebook" ? "facebook_post" : "";
-    const provider = mode === "post_linkedin" ? "LinkedIn" : mode === "post_instagram" ? "Instagram" : mode === "post_facebook" ? "Facebook" : "";
+    const typeId =
+      extra.typeId ||
+      (mode === "post_linkedin"
+        ? "linkedin_post"
+        : mode === "post_instagram"
+        ? "instagram_post"
+        : mode === "post_facebook"
+        ? "facebook_post"
+        : "");
+    const provider =
+      extra.platform ||
+      (mode === "post_linkedin"
+        ? "LinkedIn"
+        : mode === "post_instagram"
+        ? "Instagram"
+        : mode === "post_facebook"
+        ? "Facebook"
+        : "");
 
+    if (typeId === "instagram_post") {
+      const item = contentByType[typeId];
+      const count = Array.from((item?.content || "").trim()).length;
+      if (!item?.imageUrl || count < 1 || count > 2200) {
+        setSubmittingPost(false);
+        setMessage("Attach an Instagram photo and write a caption of 1–2,200 characters including hashtags.");
+        return false;
+      }
+    }
     if (mode === "send_all") {
       const campaignId = "CAMP-" + Math.random().toString(36).substring(2, 10).toUpperCase();
       const personalizedList = allRecipients.map(email => {
@@ -2095,10 +2435,12 @@ if (useTemplate && emailSelected && selectedTemplateId) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           mode,
-          selectedTypes,
-          recipients: allRecipients,
-          contentByType,
-          recipientDrafts,
+          platform: extra.platform || provider || undefined,
+          scheduledAt: extra.scheduledAt || undefined,
+          ...(typeId ? {
+            selectedTypes: [typeId],
+            contentByType: { [typeId]: contentByType[typeId] },
+          } : { selectedTypes, recipients: allRecipients, contentByType, recipientDrafts }),
         }),
       });
       const data = await res.json();
@@ -2106,23 +2448,230 @@ if (useTemplate && emailSelected && selectedTemplateId) {
         if (data?.connectRequired && data?.connectUrl) {
           setMessage(`Please connect your ${provider} account first.`);
           window.location.href = data.connectUrl;
-          return;
+          return false;
         }
         throw new Error(data?.error || "Action failed.");
       }
       
       if (typeId) {
-        updateWorkflowStatus(typeId, "Published");
+        updateWorkflowStatus(
+          typeId,
+          data?.pendingApproval ? "Pending Approval" : "Published",
+          { scheduledAt: data.post?.scheduledAt || null, postId: data.post?.id }
+        );
       }
-      setMessage(data.message || "Done.");
+      const msgText = data.message || "Done.";
+      setMessage(msgText);
+      if (data?.pendingApproval) {
+        showToast(msgText);
+        fetchCampaignAndPostHistory();
+      }
+      return true;
     } catch (e) {
       if (typeId) {
         updateWorkflowStatus(typeId, "Failed");
       }
       setMessage(e?.message || "Failed to process request.");
+      return false;
     } finally {
       setSubmittingPost(false);
     }
+  };
+
+  const renderSocialImageSection = (typeId, contentObj) => {
+    if (typeId !== "linkedin_post" && typeId !== "instagram_post" && typeId !== "facebook_post") {
+      return null;
+    }
+    const locked = isCardLocked(contentObj);
+    const isUploadingThis = uploadingSocialImageType === typeId;
+    return (
+      <div className="mt-3 rounded-xl border border-slate-200 bg-white p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+              <ImageIcon size={14} className="text-[#0176d3]" />
+              {typeId === "instagram_post" ? "Instagram feed photo · Required" : "Post Image"}
+            </p>
+            <p className="text-[10px] text-slate-400">
+              {locked
+                ? "Post is locked — image cannot be changed after scheduling or publishing"
+                : typeId === "instagram_post"
+                ? "Upload up to 10 MB. Stored as a public JPEG, including drafts. " + Array.from((contentObj.content || "").trim()).length + " / 2,200 characters"
+                : "Upload from local storage (PNG, JPG, WEBP, GIF · max 10 MB)"}
+            </p>
+          </div>
+          {!locked ? (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={isUploadingThis}
+                onClick={() => {
+                  const input = document.createElement("input");
+                  input.type = "file";
+                  input.accept = "image/png,image/jpeg,image/jpg,image/webp,image/gif";
+                  input.onchange = (e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleSocialImageUpload(typeId, f);
+                  };
+                  input.click();
+                }}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#0176d3] hover:bg-[#eef4ff] disabled:opacity-60"
+              >
+                {isUploadingThis ? <Loader2 size={12} className="animate-spin" /> : <ImageIcon size={12} />}
+                {isUploadingThis ? "Uploading…" : contentObj?.imageUrl ? "Replace Image" : "Upload Image"}
+              </button>
+              {contentObj?.imageUrl ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContentByType((prev) => ({
+                      ...prev,
+                      [typeId]: {
+                        ...(prev[typeId] || {}),
+                        imageUrl: "",
+                        lastModified: new Date().toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }),
+                      },
+                    }));
+                  }}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50"
+                >
+                  <X size={12} />
+                  Remove
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+        {contentObj?.imageUrl ? (
+          <div className="mt-2.5 flex items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 p-2">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={contentObj.imageUrl}
+              alt={`${PLATFORM_META[typeId]?.label || "Social"} visual`}
+              className="h-16 w-24 shrink-0 rounded border border-slate-200 object-cover"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-slate-800">
+                  {locked ? "Submitted visual (locked)" : "Attached visual ready to publish or schedule"}
+                </p>
+                <a
+                  href={contentObj.imageUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="shrink-0 text-xs font-semibold text-[#0176d3] hover:underline"
+                >
+                  View ↗
+                </a>
+              </div>
+              <p className="truncate text-[10px] text-slate-400">{contentObj.imageUrl}</p>
+            </div>
+          </div>
+        ) : locked ? (
+          <p className="mt-1.5 text-[11px] italic text-slate-400">Text-only post (no image attached).</p>
+        ) : null}
+      </div>
+    );
+  };
+
+  const renderPrimaryPublishActions = (typeId, contentObj, meta) => {
+    const status = contentObj.workflowStatus || "Draft";
+    const provider = getSocialProviderKey(typeId);
+    const isSocial = Boolean(provider);
+    const isEmail = typeId === "email_campaign" || typeId === "newsletter";
+
+    if (status === "Pending Approval" || (contentObj.postId && status !== "Published")) {
+      return (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800">
+            <Clock size={12} />
+            {status === "Pending Approval" ? "Pending Manager Approval" : status}
+            {contentObj.scheduledAt && status !== "Rejected"
+              ? ` · ${new Date(contentObj.scheduledAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}`
+              : ""}
+          </span>
+          {contentObj.postId && (
+            <a className="text-xs font-semibold text-[#0176d3] hover:underline"
+              href={"/platform-integration?provider=" + provider + "#post-" + contentObj.postId} target="_blank" rel="noreferrer">
+              View record
+            </a>
+          )}
+          <button
+            type="button"
+            onClick={() => handleResetPlatformPost(typeId)}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[#0176d3] px-3 py-1.5 text-xs font-bold text-white transition hover:bg-[#014486]"
+          >
+            <Plus size={12} /> New Post
+          </button>
+        </div>
+      );
+    }
+
+    if (status === "Published") {
+      return (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-700">
+            ✓ Published successfully
+          </span>
+          <button
+            type="button"
+            onClick={() => handleResetPlatformPost(typeId)}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[#0176d3] px-3 py-1.5 text-xs font-bold text-white transition hover:bg-[#014486]"
+          >
+            <Plus size={12} /> New Post
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            if (isSocial) {
+              if (!configuredProviders[provider]) {
+                setMessage("Publishing API not configured.");
+                return;
+              }
+              const isConnected =
+                provider === "linkedin"
+                  ? linkedinConnected
+                  : provider === "instagram"
+                  ? instagramConnected
+                  : provider === "facebook"
+                  ? facebookConnected
+                  : false;
+              if (!isConnected) {
+                setMessage(`Please connect your ${meta.label || provider} account first.`);
+                return;
+              }
+              submitPostAction(`post_${provider}`, { typeId, platform: meta.label || provider });
+            } else if (isEmail) {
+              handleSendEmail(contentObj);
+            }
+          }}
+          disabled={submittingPost || uploadingSocialImageType === typeId || !(isSocial || isEmail)}
+          title={!(isSocial || isEmail) ? `Direct publishing is not available for ${meta.label}. Copy your content and post it manually.` : undefined}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-bold text-white transition disabled:opacity-50 ${
+            isSocial || isEmail ? "cursor-pointer bg-[#0176d3] hover:bg-[#014486]" : "cursor-not-allowed bg-slate-400"
+          }`}
+        >
+          <Send size={11} /> {isEmail ? "Send Email" : isSocial ? "Submit for approval" : "Publish"}
+        </button>
+
+        {isSocial ? (
+          <button
+            type="button"
+            disabled={submittingPost || uploadingSocialImageType === typeId}
+            onClick={() => openSocialScheduleModal(typeId)}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-purple-700 px-3.5 py-1.5 text-xs font-bold text-white transition hover:bg-purple-800 disabled:opacity-50"
+          >
+            <CalendarClock size={12} /> Schedule for approval
+          </button>
+        ) : null}
+      </div>
+    );
   };
   const handleLinkedinConnect = () => {
     handleConnectProvider("linkedin");
@@ -2375,11 +2924,24 @@ if (useTemplate && emailSelected && selectedTemplateId) {
       <div className="mt-3 w-full">
         
         {/* C. Content Editor (Full Width) */}
-        <section className={`rounded-lg border border-[#dddbda] bg-white p-4 shadow-2xs transition-all duration-300 ${Object.keys(contentByType).length > 0 || activeEditorTab === "drafts" ? "opacity-100" : "pointer-events-none opacity-50"}`}>
+        <section className="rounded-lg border border-[#dddbda] bg-white p-4 shadow-2xs transition-all duration-300">
           
           {/* Header tabs bar */}
           <div className="flex flex-col gap-3 border-b border-[#dddbda] pb-3 sm:flex-row sm:items-center sm:justify-between">
-            <h2 className="text-sm font-bold text-[#032d60]">Generated Workspaces</h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-bold text-[#032d60]">Generated Workspaces</h2>
+              {(Object.keys(contentByType).length > 0 || suggestions.length > 0 || input.trim()) ? (
+                <button
+                  type="button"
+                  onClick={handleStartNewCampaign}
+                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full bg-[#0176d3] px-3 text-[11px] font-semibold text-white transition hover:bg-[#014486]"
+                  title="Reset strategy and content to start a brand-new post"
+                >
+                  <Plus size={12} />
+                  New Post
+                </button>
+              ) : null}
+            </div>
             
             {/* Custom Tab list */}
             <div className="flex flex-wrap gap-1 rounded-md border border-[#dddbda] bg-[#f3f3f3] p-0.5">
@@ -2768,13 +3330,37 @@ if (useTemplate && emailSelected && selectedTemplateId) {
               /* All generated content items stacked workspace */
               <div className="space-y-6">
                 {Object.keys(contentByType).length === 0 ? (
-                  <div className="flex h-72 items-center justify-center text-sm font-medium text-slate-400">
-                    Content will appear here...
+                  <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 py-12 text-center">
+                    <p className="text-sm font-semibold text-slate-700">Ready to create or schedule a post</p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      Generate a strategy above or start a blank post directly below:
+                    </p>
+                    <div className="mt-3 flex flex-wrap justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleResetPlatformPost("linkedin_post")}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[#0176d3] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#014486]"
+                      >
+                        <Plus size={12} /> New LinkedIn Post
+                      </button>
+                      <button type="button" onClick={() => handleResetPlatformPost("instagram_post")}
+                        className="inline-flex items-center gap-1 rounded-full bg-pink-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-pink-800">
+                        <Plus size={12} /> New Instagram Post
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleResetPlatformPost("email_campaign")}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#dddbda] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#032d60] hover:bg-[#f3f3f3]"
+                      >
+                        <Plus size={12} /> New Email Campaign
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   Object.entries(contentByType).map(([typeId, contentObj]) => {
                     const meta = PLATFORM_META[typeId] || { label: typeId, Icon: FileText, color: "text-slate-600" };
                     const Icon = meta.Icon;
+                    const locked = isCardLocked(contentObj);
                     
                     const wordCount = (contentObj.content || "").trim().split(/\s+/).filter(Boolean).length;
                     const charCount = (contentObj.content || "").length;
@@ -2810,13 +3396,24 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                             >
                               <Copy size={11} /> Copy
                             </button>
-                            <button
-                              onClick={() => saveDraft(typeId, contentObj)}
-                              className="inline-flex items-center gap-1 rounded bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 px-2.5 py-1 text-[11px] font-bold cursor-pointer transition"
-                              title="Save Draft"
-                            >
-                              <Bookmark size={11} /> Save Draft
-                            </button>
+                            {!locked ? (
+                              <button
+                                onClick={() => saveDraft(typeId, contentObj)}
+                                className="inline-flex items-center gap-1 rounded bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 px-2.5 py-1 text-[11px] font-bold cursor-pointer transition"
+                                title="Save Draft"
+                              >
+                                <Bookmark size={11} /> Save Draft
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleResetPlatformPost(typeId)}
+                                className="inline-flex items-center gap-1 rounded bg-[#eef4ff] hover:bg-[#0176d3] hover:text-white border border-[#0176d3]/30 text-[#0176d3] px-2.5 py-1 text-[11px] font-bold cursor-pointer transition"
+                                title="Start a new post for this platform"
+                              >
+                                <Plus size={11} /> New Post
+                              </button>
+                            )}
                             <button
                               onClick={() => handleDownloadTxt(typeId, contentObj)}
                               className="inline-flex items-center gap-1 rounded bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 px-2.5 py-1 text-[11px] font-bold cursor-pointer transition"
@@ -2893,6 +3490,7 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                         <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-3">
                           {(typeId === "email_campaign" || typeId === "newsletter") && (
                             <>
+                              {renderEmailTemplatePicker(typeId, contentObj, locked)}
                               {/* To Address */}
                               <div className="mb-2">
                                 <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">To</label>
@@ -2959,7 +3557,9 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                             </>
                           )}
                           <textarea
+                            disabled={locked}
                             value={contentObj.content}
+                            placeholder={`Write or paste your ${meta.label} post here...`}
                             onChange={(e) => {
                               setContentByType(prev => ({
                                 ...prev,
@@ -2971,9 +3571,11 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                               }));
                             }}
                             rows={8}
-                            className="w-full resize-none bg-transparent px-2 py-1 text-sm text-slate-800 outline-none"
+                            className="w-full resize-none rounded-lg bg-transparent px-2 py-1 text-sm text-slate-800 outline-none disabled:cursor-not-allowed disabled:bg-slate-100/80 disabled:text-slate-500"
                           />
                         </div>
+
+                        {renderSocialImageSection(typeId, contentObj)}
 
                         {/* Email Campaign Attachments + Email List Upload */}
                         {(typeId === "email_campaign" || typeId === "newsletter") && (
@@ -3345,60 +3947,7 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                         {/* Publishing Workflow Buttons */}
                         <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap gap-2 items-center justify-between">
                           <div className="flex flex-wrap gap-1.5">
-                            {/* Pending Approval: Approve or Reject */}
-                            {(contentObj.workflowStatus || "Draft") === "Pending Approval" && (
-                              <>
-                                <button
-                                  onClick={() => updateWorkflowStatus(typeId, "Approved")}
-                                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 px-3.5 py-1.5 text-xs font-bold transition cursor-pointer"
-                                >
-                                  Approve
-                                </button>
-                                <button
-                                  onClick={() => updateWorkflowStatus(typeId, "Draft")}
-                                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 px-3.5 py-1.5 text-xs font-bold transition cursor-pointer"
-                                >
-                                  Reject
-                                </button>
-                              </>
-                            )}
-
-                            {/* Approved or Draft: Publish button */}
-                            {((contentObj.workflowStatus || "Draft") === "Approved" || (contentObj.workflowStatus || "Draft") === "Draft") && (
-                              <button
-                                onClick={() => {
-                                  const provider = typeId === "linkedin_post" ? "linkedin" : typeId === "instagram_post" ? "instagram" : typeId === "facebook_post" ? "facebook" : "";
-                                  if (provider) {
-                                    if (!configuredProviders[provider]) {
-                                      setMessage("Publishing API not configured.");
-                                      return;
-                                    }
-                                    const isConnected = provider === "linkedin" ? linkedinConnected : provider === "instagram" ? instagramConnected : provider === "facebook" ? facebookConnected : false;
-                                    if (!isConnected) {
-                                      setMessage(`Please connect your ${PLATFORM_META[typeId]?.label || provider} account first.`);
-                                      return;
-                                    }
-                                    submitPostAction(`post_${provider}`);
-                                  } else if (typeId === "email_campaign" || typeId === "newsletter") {
-                                    handleSendEmail(contentObj);
-                                  } else {
-                                    /* No direct publish API available for this content type */
-                                  }
-                                }}
-                                disabled={submittingPost || !(typeId === "linkedin_post" || typeId === "instagram_post" || typeId === "facebook_post" || typeId === "email_campaign" || typeId === "newsletter")}
-                                title={!(typeId === "linkedin_post" || typeId === "instagram_post" || typeId === "facebook_post" || typeId === "email_campaign" || typeId === "newsletter") ? `Direct publishing is not available for ${meta.label}. Copy your content and post it manually.` : undefined}
-                                className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-bold text-white transition disabled:opacity-50 ${(typeId === "linkedin_post" || typeId === "instagram_post" || typeId === "facebook_post" || typeId === "email_campaign" || typeId === "newsletter") ? "bg-[#0176d3] hover:bg-[#014486] cursor-pointer" : "bg-slate-400 cursor-not-allowed"}`}
-                              >
-                                <Send size={11} /> {(typeId === "email_campaign" || typeId === "newsletter") ? "Send Email" : "Publish"}
-                              </button>
-                            )}
-
-                            {/* Published: Done indicator */}
-                            {(contentObj.workflowStatus || "Draft") === "Published" && (
-                              <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold">
-                                ✓ Published successfully
-                              </span>
-                            )}
+                            {renderPrimaryPublishActions(typeId, contentObj, meta)}
                           </div>
 
                           {/* Direct-post: copy to clipboard + open platform (no OAuth required) */}
@@ -3409,7 +3958,7 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                                   onClick={() => handlePostToLinkedIn(contentObj)}
                                   className="inline-flex items-center gap-1 rounded-lg border border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100 px-3 py-1 text-xs font-bold transition cursor-pointer"
                                 >
-                                  Post to LinkedIn
+                                  Copy &amp; open LinkedIn
                                 </button>
                                 <button
                                   onClick={() => handleCopyHashtags(contentObj)}
@@ -3428,12 +3977,12 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                               </>
                             )}
 
-                            {typeId === "instagram_post" && (
+                            {typeId === "instagram_post" && !locked && (
                               <button
                                 onClick={() => handlePostToInstagram(contentObj)}
                                 className="inline-flex items-center gap-1 rounded-lg border border-pink-300 bg-pink-50 text-pink-700 hover:bg-pink-100 px-3 py-1 text-xs font-bold transition cursor-pointer"
                               >
-                                Post to Instagram
+                                Copy &amp; open Instagram
                               </button>
                             )}
                             {typeId === "facebook_post" && (
@@ -3460,6 +4009,7 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                     const contentObj = contentByType[typeId];
                     const meta = PLATFORM_META[typeId] || { label: typeId, Icon: FileText, color: "text-slate-600" };
                     const Icon = meta.Icon;
+                    const locked = isCardLocked(contentObj);
                     
                     const wordCount = (contentObj.content || "").trim().split(/\s+/).filter(Boolean).length;
                     const charCount = (contentObj.content || "").length;
@@ -3524,13 +4074,24 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                           >
                             <Copy size={12} /> Copy
                           </button>
-                          <button
-                            onClick={() => saveDraft(typeId, contentObj)}
-                            className="inline-flex items-center gap-1 rounded bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 px-3 py-1.5 text-xs font-bold cursor-pointer transition"
-                            title="Save Draft"
-                          >
-                            <Bookmark size={12} /> Save Draft
-                          </button>
+                          {!locked ? (
+                            <button
+                              onClick={() => saveDraft(typeId, contentObj)}
+                              className="inline-flex items-center gap-1 rounded bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 px-3 py-1.5 text-xs font-bold cursor-pointer transition"
+                              title="Save Draft"
+                            >
+                              <Bookmark size={12} /> Save Draft
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleResetPlatformPost(typeId)}
+                              className="inline-flex items-center gap-1 rounded bg-[#eef4ff] hover:bg-[#0176d3] hover:text-white border border-[#0176d3]/30 text-[#0176d3] px-3 py-1.5 text-xs font-bold cursor-pointer transition"
+                              title="Start a new post"
+                            >
+                              <Plus size={12} /> New Post
+                            </button>
+                          )}
                           <button
                             onClick={() => duplicateContent(typeId, contentObj)}
                             className="inline-flex items-center gap-1 rounded bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 px-3 py-1.5 text-xs font-bold cursor-pointer transition"
@@ -3572,6 +4133,7 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                         <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-3">
                           {(typeId === "email_campaign" || typeId === "newsletter") && (
                             <>
+                              {renderEmailTemplatePicker(typeId, contentObj, locked)}
                               {/* To Address */}
                               <div className="mb-2">
                                 <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">To</label>
@@ -3638,7 +4200,9 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                             </>
                           )}
                           <textarea
+                            disabled={locked}
                             value={contentObj.content}
+                            placeholder={`Write or paste your ${meta.label} post here...`}
                             onChange={(e) => {
                               setContentByType(prev => ({
                                 ...prev,
@@ -3650,9 +4214,11 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                               }));
                             }}
                             rows={14}
-                            className="w-full resize-none bg-transparent px-2 py-1 text-sm text-slate-800 outline-none"
+                            className="w-full resize-none rounded-lg bg-transparent px-2 py-1 text-sm text-slate-800 outline-none disabled:cursor-not-allowed disabled:bg-slate-100/80 disabled:text-slate-500"
                           />
                         </div>
+
+                        {renderSocialImageSection(typeId, contentObj)}
 
                         {/* Email Campaign Attachments + Email List Upload */}
                         {(typeId === "email_campaign" || typeId === "newsletter") && (
@@ -3740,60 +4306,7 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                         {/* Publishing Workflow Buttons */}
                         <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap gap-2 items-center justify-between">
                           <div className="flex flex-wrap gap-1.5">
-                            {/* Pending Approval: Approve or Reject */}
-                            {(contentObj.workflowStatus || "Draft") === "Pending Approval" && (
-                              <>
-                                <button
-                                  onClick={() => updateWorkflowStatus(typeId, "Approved")}
-                                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 px-3.5 py-1.5 text-xs font-bold transition cursor-pointer"
-                                >
-                                  Approve
-                                </button>
-                                <button
-                                  onClick={() => updateWorkflowStatus(typeId, "Draft")}
-                                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 px-3.5 py-1.5 text-xs font-bold transition cursor-pointer"
-                                >
-                                  Reject
-                                </button>
-                              </>
-                            )}
-
-                            {/* Approved or Draft: Publish button */}
-                            {((contentObj.workflowStatus || "Draft") === "Approved" || (contentObj.workflowStatus || "Draft") === "Draft") && (
-                              <button
-                                onClick={() => {
-                                  const provider = typeId === "linkedin_post" ? "linkedin" : typeId === "instagram_post" ? "instagram" : typeId === "facebook_post" ? "facebook" : "";
-                                  if (provider) {
-                                    if (!configuredProviders[provider]) {
-                                      setMessage("Publishing API not configured.");
-                                      return;
-                                    }
-                                    const isConnected = provider === "linkedin" ? linkedinConnected : provider === "instagram" ? instagramConnected : provider === "facebook" ? facebookConnected : false;
-                                    if (!isConnected) {
-                                      setMessage(`Please connect your ${PLATFORM_META[typeId]?.label || provider} account first.`);
-                                      return;
-                                    }
-                                    submitPostAction(`post_${provider}`);
-                                  } else if (typeId === "email_campaign" || typeId === "newsletter") {
-                                    handleSendEmail(contentObj);
-                                  } else {
-                                    /* No direct publish API available for this content type */
-                                  }
-                                }}
-                                disabled={submittingPost || !(typeId === "linkedin_post" || typeId === "instagram_post" || typeId === "facebook_post" || typeId === "email_campaign" || typeId === "newsletter")}
-                                title={!(typeId === "linkedin_post" || typeId === "instagram_post" || typeId === "facebook_post" || typeId === "email_campaign" || typeId === "newsletter") ? `Direct publishing is not available for ${meta.label}. Copy your content and post it manually.` : undefined}
-                                className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-bold text-white transition disabled:opacity-50 ${(typeId === "linkedin_post" || typeId === "instagram_post" || typeId === "facebook_post" || typeId === "email_campaign" || typeId === "newsletter") ? "bg-[#0176d3] hover:bg-[#014486] cursor-pointer" : "bg-slate-400 cursor-not-allowed"}`}
-                              >
-                                <Send size={11} /> {(typeId === "email_campaign" || typeId === "newsletter") ? "Send Email" : "Publish"}
-                              </button>
-                            )}
-
-                            {/* Published: Done indicator */}
-                            {(contentObj.workflowStatus || "Draft") === "Published" && (
-                              <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold">
-                                ✓ Published successfully
-                              </span>
-                            )}
+                            {renderPrimaryPublishActions(typeId, contentObj, meta)}
                           </div>
 
                           {/* Direct-post: copy to clipboard + open platform (no OAuth required) */}
@@ -3804,7 +4317,7 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                                   onClick={() => handlePostToLinkedIn(contentObj)}
                                   className="inline-flex items-center gap-1 rounded-lg border border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100 px-3 py-1 text-xs font-bold transition cursor-pointer"
                                 >
-                                  Post to LinkedIn
+                                  Copy &amp; open LinkedIn
                                 </button>
                                 <button
                                   onClick={() => handleCopyHashtags(contentObj)}
@@ -3823,12 +4336,12 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                               </>
                             )}
 
-                            {typeId === "instagram_post" && (
+                            {typeId === "instagram_post" && !locked && (
                               <button
                                 onClick={() => handlePostToInstagram(contentObj)}
                                 className="inline-flex items-center gap-1 rounded-lg border border-pink-300 bg-pink-50 text-pink-700 hover:bg-pink-100 px-3 py-1 text-xs font-bold transition cursor-pointer"
                               >
-                                Post to Instagram
+                                Copy &amp; open Instagram
                               </button>
                             )}
                             {typeId === "facebook_post" && (
@@ -3846,9 +4359,18 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                     );
                   })()
                 ) : (
-                  <p className="text-xs text-slate-400 italic py-8 text-center bg-slate-50 rounded-xl border border-dashed border-slate-200">
-                    No content generated for this platform type yet. Choose it in strategy suggestions above and generate.
-                  </p>
+                  <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-10 text-center">
+                    <p className="text-xs font-medium text-slate-500">
+                      No content generated for {PLATFORM_META[activeEditorTab]?.label || activeEditorTab} yet. Choose it above or compose a new post manually:
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleResetPlatformPost(activeEditorTab)}
+                      className="mt-3 inline-flex cursor-pointer items-center gap-1 rounded-full bg-[#0176d3] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#014486]"
+                    >
+                      <Plus size={12} /> Create New {PLATFORM_META[activeEditorTab]?.label || ""} Post
+                    </button>
+                  </div>
                 )}
               </div>
             )}
@@ -5275,7 +5797,7 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                             .map((act, idx) => (
                               <tr key={act.id || idx} className="hover:bg-slate-50 transition">
                                 <td className="py-2.5 px-3 font-bold text-indigo-700 whitespace-nowrap">
-                                  {act.typeLabel || act.typeId}
+                                  {act.typeLabel || act.typeId}{act.status && <div className="text-[10px] text-slate-500">{act.status}</div>}
                                 </td>
                                 <td className="py-2.5 px-3 font-semibold text-slate-800 max-w-[200px] truncate">
                                   {act.subject || "(No Subject)"}
@@ -5460,7 +5982,7 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                       </span>
                     </div>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      {instagramConnected ? formatAccountLabel(instagramConnectedAccount) : 'Connect Instagram Business Account via Meta Graph API'}
+                      {instagramConnected ? formatAccountLabel(instagramConnectedAccount) : 'Connect an Instagram Business or Creator account'}
                     </p>
                   </div>
                 </div>
@@ -5598,7 +6120,9 @@ if (useTemplate && emailSelected && selectedTemplateId) {
                     <div key={typeId} className="rounded-xl border border-slate-200 bg-white overflow-hidden shadow-2xs flex flex-col">
                       <div className="relative aspect-video bg-slate-100 flex items-center justify-center overflow-hidden">
                         {obj.imageUrl ? (
-                          <img src={obj.imageUrl} alt={obj.typeLabel} className="h-full w-full object-cover" />
+                          // Local data URLs and generated thumbnails may come from different storage origins.
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img loading="lazy" src={obj.imageUrl} alt={obj.typeLabel} className="h-full w-full object-cover" />
                         ) : (
                           <div className="flex flex-col items-center justify-center p-4 text-center">
                             <Camera className="h-8 w-8 text-slate-300 mb-1" />
@@ -5717,6 +6241,105 @@ if (useTemplate && emailSelected && selectedTemplateId) {
           </div>
         </div>
       )}
+
+      {/* SOCIAL POST SCHEDULE MODAL */}
+      {socialScheduleTarget ? (
+        <div
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !submittingPost) setSocialScheduleTarget(null);
+          }}
+        >
+          <form
+            onSubmit={handleConfirmSocialSchedule}
+            className="w-full max-w-md rounded-xl border border-[#dddbda] bg-white p-5 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#032d60]">
+                  <CalendarClock size={16} className="text-purple-700" />
+                  Schedule {socialScheduleTarget.label} Post
+                </h3>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  Your scheduled post will go to Post for Approval and publish on your connected account once approved.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSocialScheduleTarget(null)}
+                className="cursor-pointer rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            <div className="mt-3 space-y-3">
+              <div>
+                <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">Quick Presets</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { id: "15m", label: "+15 mins" },
+                    { id: "1h", label: "+1 hour" },
+                    { id: "tomorrow_morning", label: "Tomorrow 10:00 AM" },
+                    { id: "next_mon", label: "Next Mon 9:30 AM" },
+                  ].map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => applySocialSchedulePreset(p.id)}
+                      className="cursor-pointer rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#0176d3] hover:bg-[#eef4ff] hover:text-[#0176d3]"
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-slate-500">Date</label>
+                  <input
+                    type="date"
+                    required
+                    value={scheduleDate}
+                    onChange={(e) => setScheduleDate(e.target.value)}
+                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-900 outline-none focus:border-[#0176d3]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-slate-500">Time</label>
+                  <input
+                    type="time"
+                    required
+                    value={scheduleTime}
+                    onChange={(e) => setScheduleTime(e.target.value)}
+                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-900 outline-none focus:border-[#0176d3]"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-4 flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
+              <button
+                type="button"
+                disabled={submittingPost}
+                onClick={() => setSocialScheduleTarget(null)}
+                className="cursor-pointer rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={submittingPost}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-purple-700 px-4 py-1.5 text-xs font-bold text-white hover:bg-purple-800 disabled:opacity-50"
+              >
+                {submittingPost ? <Loader2 size={12} className="animate-spin" /> : <CalendarClock size={12} />}
+                {submittingPost ? "Submitting…" : "Schedule Post"}
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
     </main>
 
   );

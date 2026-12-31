@@ -76,6 +76,7 @@ const platform = humanizeType(typeId);
 - hashtags must be [] for email.`
     : `Post-specific requirements:
 - main must be post-ready for ${platform}.
+${typeId === "instagram_post" ? "- Write a feed caption with an opening hook and a visual call to action. Use up to five relevant hashtags. Keep caption and tags together under 2,200 characters." : ""}
 - subject must be an empty string.
 - Keep tone native to the selected platform.`;
   const payloadPrompt = `Return ONLY valid JSON:

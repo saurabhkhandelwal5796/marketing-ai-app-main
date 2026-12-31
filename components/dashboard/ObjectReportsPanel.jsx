@@ -28,8 +28,10 @@ import {
   Mail,
   Megaphone,
   ScrollText,
+  ShieldCheck,
   Users,
   UsersRound,
+  XCircle,
 } from "lucide-react";
 import CampaignTable from "./CampaignTable";
 import DashboardCharts from "./DashboardCharts";
@@ -94,7 +96,7 @@ function ChartCard({ title, subtitle, children, emptyText, hasData = true }) {
   );
 }
 
-export function DashboardObjectNav({ activeTab, onChange, isAdmin }) {
+export function DashboardObjectNav({ activeTab, onChange, isAdmin, isManager = false }) {
   const tabs = useMemo(
     () => [
       { id: "overview", label: "Overview", icon: LayoutDashboard },
@@ -102,12 +104,13 @@ export function DashboardObjectNav({ activeTab, onChange, isAdmin }) {
       { id: "milestones", label: "Milestones", icon: Flag },
       { id: "tasks", label: "Task", icon: ClipboardList },
       { id: "social-media-post", label: "Social Media Post", icon: CalendarCheck },
+      ...(isManager ? [{ id: "post-approvals", label: "Post for Approval", icon: ShieldCheck }] : []),
       { id: "target-audience", label: "Target Audience", icon: Users },
       { id: "email-templates", label: "Email Templates", icon: Mail },
       ...(isAdmin ? [{ id: "users", label: "Users", icon: UsersRound }] : []),
       { id: "audit-trail", label: "Audit Trail", icon: ScrollText },
     ],
-    [isAdmin]
+    [isAdmin, isManager]
   );
 
   return (
@@ -150,6 +153,7 @@ export default function ObjectReportsPanel({
   metrics = {},
   loading = false,
   isAdmin = false,
+  isManager = false,
   refreshNonce = 0,
 }) {
   const [mounted, setMounted] = useState(false);
@@ -168,6 +172,9 @@ export default function ObjectReportsPanel({
   const [socialTodayIST, setSocialTodayIST] = useState("");
   const [socialLoading, setSocialLoading] = useState(false);
   const [socialLoaded, setSocialLoaded] = useState(false);
+  const [approvalsList, setApprovalsList] = useState([]);
+  const [approvalsLoading, setApprovalsLoading] = useState(false);
+  const [approvalsLoaded, setApprovalsLoaded] = useState(false);
 
   useEffect(() => {
     setMounted(true);
@@ -190,6 +197,7 @@ export default function ObjectReportsPanel({
       setUsersLoaded(false);
       setAuditLoaded(false);
       setSocialLoaded(false);
+      setApprovalsLoaded(false);
     }
   }, [refreshNonce]);
 
@@ -288,6 +296,29 @@ export default function ObjectReportsPanel({
       cancelled = true;
     };
   }, [activeTab, socialLoaded]);
+
+  useEffect(() => {
+    if (activeTab !== "post-approvals" || !isManager || approvalsLoaded) return;
+    let cancelled = false;
+    setApprovalsLoading(true);
+    fetch("/api/post-approvals", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => {
+        if (!cancelled && Array.isArray(d?.posts)) {
+          setApprovalsList(d.posts);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) {
+          setApprovalsLoading(false);
+          setApprovalsLoaded(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, isManager, approvalsLoaded]);
 
   const campaignStats = useMemo(() => {
     let open = 0;
@@ -1036,7 +1067,7 @@ export default function ObjectReportsPanel({
             tone="green"
             icon={CheckCircle2}
             loading={socialLoading}
-            subText="Live on LinkedIn"
+            subText="Published on social media"
           />
           <StatCard
             title="Scheduled Posts"
@@ -1199,6 +1230,250 @@ export default function ObjectReportsPanel({
                       <td className="text-[#0176d3]">{m.unscheduledFutureDays}d</td>
                       <td>
                         {m.coveredDays}/{m.totalDays}d ({m.coveragePct}%)
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (activeTab === "post-approvals" && isManager) {
+    let pendingCount = 0;
+    let scheduledCount = 0;
+    let publishedCount = 0;
+    let rejectedCount = 0;
+    let failedCount = 0;
+    let publishNowReq = 0;
+    let scheduleReq = 0;
+
+    approvalsList.forEach((p) => {
+      if (p.status === "Pending Approval") pendingCount++;
+      else if (p.status === "Scheduled") scheduledCount++;
+      else if (p.status === "Published") publishedCount++;
+      else if (p.status === "Rejected") rejectedCount++;
+      else if (p.status === "Failed") failedCount++;
+
+      if (p.requestedAction === "schedule") scheduleReq++;
+      else publishNowReq++;
+    });
+
+    const statusBarData = [
+      { name: "Pending", count: pendingCount, color: "#dd7a01" },
+      { name: "Scheduled", count: scheduledCount, color: "#6b4fbb" },
+      { name: "Published", count: publishedCount, color: "#2e844a" },
+      { name: "Rejected", count: rejectedCount, color: "#ba0517" },
+      { name: "Failed", count: failedCount, color: "#64748b" },
+    ];
+
+    const requestMixData = [
+      { name: "Publish Now", value: publishNowReq, color: "#0176d3" },
+      { name: "Scheduled", value: scheduleReq, color: "#6b4fbb" },
+    ].filter((d) => d.value > 0);
+
+    const statusBadgeClass = (s) => {
+      if (s === "Pending Approval") return "border-amber-300 bg-amber-50 text-amber-800";
+      if (s === "Scheduled") return "border-purple-200 bg-purple-50 text-purple-700";
+      if (s === "Published") return "border-emerald-200 bg-emerald-50 text-[#2e844a]";
+      return "border-red-300 bg-red-50 text-[#ba0517]";
+    };
+
+    return (
+      <div className="space-y-3">
+        <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+          <StatCard
+            title="Pending Approval"
+            value={pendingCount}
+            tone="amber"
+            icon={Clock3}
+            loading={approvalsLoading}
+            subText="Awaiting manager review"
+          />
+          <StatCard
+            title="Scheduled Posts"
+            value={scheduledCount}
+            tone="blue"
+            icon={CalendarCheck}
+            loading={approvalsLoading}
+            subText="Approved & queued"
+          />
+          <StatCard
+            title="Published Posts"
+            value={publishedCount}
+            tone="green"
+            icon={CheckCircle2}
+            loading={approvalsLoading}
+            subText="Approved & posted live"
+          />
+          <StatCard
+            title="Rejected / Failed"
+            value={rejectedCount + failedCount}
+            tone="red"
+            icon={XCircle}
+            loading={approvalsLoading}
+            subText={`${rejectedCount} rejected · ${failedCount} failed`}
+          />
+        </div>
+
+        <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-12">
+          <div className="lg:col-span-7">
+            <ChartCard
+              title="Approval Status Breakdown"
+              subtitle={`${approvalsList.length} total approval records`}
+              hasData={mounted && approvalsList.length > 0}
+              emptyText="No posts in the approval queue yet."
+            >
+              <ResponsiveContainer width="100%" height={210} minWidth={0}>
+                <BarChart data={statusBarData} margin={{ top: 10, right: 12, left: -16, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
+                  <XAxis dataKey="name" tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
+                  <Tooltip
+                    contentStyle={{
+                      borderRadius: "8px",
+                      border: "none",
+                      boxShadow: "0 4px 12px rgba(0,0,0,0.1)",
+                      fontSize: "12px",
+                    }}
+                  />
+                  <Bar dataKey="count" name="Posts" radius={[4, 4, 0, 0]}>
+                    {statusBarData.map((entry) => (
+                      <Cell key={entry.name} fill={entry.color} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </ChartCard>
+          </div>
+
+          <div className="lg:col-span-5">
+            <ChartCard
+              title="Request Type Mix"
+              subtitle="Immediate Publish vs Scheduled"
+              hasData={mounted && requestMixData.length > 0}
+              emptyText="No approval requests yet."
+            >
+              <ResponsiveContainer width="100%" height={210} minWidth={0}>
+                <PieChart>
+                  <Pie
+                    data={requestMixData}
+                    dataKey="value"
+                    nameKey="name"
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={45}
+                    outerRadius={72}
+                    paddingAngle={3}
+                  >
+                    {requestMixData.map((entry) => (
+                      <Cell key={entry.name} fill={entry.color} />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    contentStyle={{
+                      borderRadius: "8px",
+                      border: "none",
+                      boxShadow: "0 4px 12px rgba(0,0,0,0.1)",
+                      fontSize: "12px",
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: "11px" }} />
+                </PieChart>
+              </ResponsiveContainer>
+            </ChartCard>
+          </div>
+        </div>
+
+        <div className="overflow-hidden rounded-lg border border-[#dddbda] bg-white shadow-2xs">
+          <div className="flex items-center justify-between border-b border-[#dddbda] bg-[#fafaf9] px-3 py-2">
+            <div className="flex items-center gap-1.5">
+              <ShieldCheck size={13} className="text-[#0176d3]" />
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[#032d60]">
+                Recent Post Approval Queue
+              </h3>
+            </div>
+            <Link
+              href="/post-approvals"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[#0176d3] hover:underline"
+            >
+              Open Post for Approval <ArrowRight size={12} />
+            </Link>
+          </div>
+          <div className="max-h-[260px] overflow-auto">
+            <table className="salesforce-table">
+              <thead>
+                <tr>
+                  <th>Approval No.</th>
+                  <th>Post Title</th>
+                  <th>Platform</th>
+                  <th>Requested By</th>
+                  <th>Request</th>
+                  <th>Status</th>
+                  <th>Submitted</th>
+                </tr>
+              </thead>
+              <tbody>
+                {approvalsLoading ? (
+                  <tr>
+                    <td colSpan={7} className="py-6 text-center text-xs text-[#706e6b]">
+                      Loading post approval queue...
+                    </td>
+                  </tr>
+                ) : approvalsList.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-6 text-center text-xs text-[#706e6b]">
+                      No posts in the approval queue yet.
+                    </td>
+                  </tr>
+                ) : (
+                  approvalsList.slice(0, 12).map((p) => (
+                    <tr key={p.id}>
+                      <td className="whitespace-nowrap">
+                        <Link
+                          href={`/post-approvals/${encodeURIComponent(p.id)}`}
+                          className="rounded bg-[#eef4ff] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#0176d3] hover:underline"
+                        >
+                          {p.autoNumber || "APR-001"}
+                        </Link>
+                      </td>
+                      <td className="max-w-[220px]">
+                        <Link
+                          href={`/post-approvals/${encodeURIComponent(p.id)}`}
+                          className="line-clamp-1 font-semibold text-[#0176d3] hover:underline"
+                        >
+                          {p.title || "Untitled Post"}
+                        </Link>
+                      </td>
+                      <td className="whitespace-nowrap text-xs font-medium text-[#032d60]">
+                        {p.platform || "LinkedIn"}
+                      </td>
+                      <td className="whitespace-nowrap text-xs text-[#181818]">
+                        {p.requestedByName || p.createdBy || "—"}
+                      </td>
+                      <td className="whitespace-nowrap text-xs">
+                        {p.requestedAction === "schedule" ? (
+                          <span className="font-semibold text-purple-700">
+                            Schedule{p.scheduledAt ? ` (${formatDateTimeIST(p.scheduledAt)})` : ""}
+                          </span>
+                        ) : (
+                          <span className="font-semibold text-[#032d60]">Publish Now</span>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap">
+                        <span
+                          className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${statusBadgeClass(
+                            p.status
+                          )}`}
+                        >
+                          {p.status}
+                        </span>
+                      </td>
+                      <td className="whitespace-nowrap text-xs text-[#706e6b]">
+                        {formatDateTimeIST(p.requestedAt || p.updatedAt)}
                       </td>
                     </tr>
                   ))

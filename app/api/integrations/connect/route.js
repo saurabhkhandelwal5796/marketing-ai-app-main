@@ -8,7 +8,7 @@ function getBaseUrl() {
 
 function resolveSafeReturnPath(raw) {
   const val = String(raw || "").trim();
-  if (val.startsWith("/") && !val.startsWith("//")) return val;
+  if (val.startsWith("/") && !val.startsWith("//") && !/[\\\r\n]/.test(val)) return val;
   return "/create-post";
 }
 
@@ -22,7 +22,7 @@ export async function GET(req) {
     const returnTo = resolveSafeReturnPath(url.searchParams.get("returnTo"));
 
     const redirectUri = `${getBaseUrl()}/api/integrations/callback`;
-    const state = crypto.randomBytes(16).toString("hex");
+    const state = provider + "_" + crypto.randomBytes(24).toString("hex");
 
     let authUrl = null;
     let clientId = null;
@@ -39,13 +39,15 @@ export async function GET(req) {
       }
     } else if (provider === "instagram") {
       clientId = process.env.INSTAGRAM_CLIENT_ID;
-      if (clientId) {
-        authUrl = new URL("https://api.instagram.com/oauth/authorize");
+      if (clientId && process.env.INSTAGRAM_CLIENT_SECRET) {
+        authUrl = new URL("https://www.instagram.com/oauth/authorize");
+        authUrl.searchParams.set("enable_fb_login", "0");
+        authUrl.searchParams.set("force_authentication", "1");
         authUrl.searchParams.set("response_type", "code");
         authUrl.searchParams.set("client_id", clientId);
         authUrl.searchParams.set("redirect_uri", redirectUri);
         authUrl.searchParams.set("state", state);
-        authUrl.searchParams.set("scope", "user_profile,user_media");
+        authUrl.searchParams.set("scope", "instagram_business_basic,instagram_business_content_publish");
       }
     } else if (provider === "facebook") {
       clientId = process.env.FACEBOOK_CLIENT_ID;
@@ -83,30 +85,16 @@ export async function GET(req) {
     }
 
     if (!authUrl) {
-      return NextResponse.redirect(`${getBaseUrl()}${returnTo}?error=not_configured&provider=${provider}`);
+      const target = new URL(getBaseUrl() + returnTo);
+      target.searchParams.set("error", "not_configured");
+      target.searchParams.set("provider", provider);
+      return NextResponse.redirect(target);
     }
 
     const res = NextResponse.redirect(authUrl.toString());
-    res.cookies.set("oauth_state", state, {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: process.env.NODE_ENV === "production",
-      path: "/",
-      maxAge: 600,
-    });
-    res.cookies.set("oauth_provider", provider, {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: process.env.NODE_ENV === "production",
-      path: "/",
-      maxAge: 600,
-    });
-    res.cookies.set("oauth_return_to", returnTo, {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: process.env.NODE_ENV === "production",
-      path: "/",
-      maxAge: 600,
+    res.cookies.set("oauth_" + state, JSON.stringify({ provider, returnTo, user: session.id }), {
+      httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production",
+      path: "/api/integrations/callback", maxAge: 600,
     });
     return res;
   } catch (e) {
