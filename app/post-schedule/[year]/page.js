@@ -90,26 +90,13 @@ export default function SocialMediaPostYearMonthsPage() {
     if (!filteredMonths.length) return;
     downloadCsvFile({
       filename: `social-media-post-${yearParam}-months.csv`,
-      headers: [
-        "Month No.",
-        "Month",
-        "Published",
-        "Scheduled",
-        "Tasks",
-        "No Post (Past)",
-        "Covered Days",
-        "Total Days",
-        "Status",
-      ],
+      headers: ["Month No.", "Month", "Published", "Scheduled", "Tasks", "Status"],
       rows: filteredMonths.map((m) => [
         m.autoNumber,
         m.name,
         m.publishedCount,
         m.scheduledCount,
         m.tasksCount,
-        m.missingPastDays,
-        m.coveredDays,
-        m.totalDays,
         m.status,
       ]),
     });
@@ -170,7 +157,7 @@ export default function SocialMediaPostYearMonthsPage() {
       <section className="overflow-hidden rounded-lg border border-[#dddbda] bg-white shadow-2xs">
         {loading ? (
           <div className="p-3">
-            <TableSkeleton rows={6} cols={8} />
+            <TableSkeleton rows={6} cols={6} />
           </div>
         ) : filteredMonths.length === 0 ? (
           <div className="m-3 rounded-md border border-dashed border-[#dddbda] bg-[#fafaf9] p-6 text-center text-xs text-[#706e6b]">
@@ -186,8 +173,6 @@ export default function SocialMediaPostYearMonthsPage() {
                   <SortableHeader label="Published" sortKey="publishedCount" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
                   <SortableHeader label="Scheduled" sortKey="scheduledCount" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
                   <SortableHeader label="Tasks" sortKey="tasksCount" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
-                  <SortableHeader label="No Post (Past)" sortKey="missingPastDays" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
-                  <SortableHeader label="Coverage" sortKey="coveragePct" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
                   <SortableHeader label="Status" sortKey="status" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} />
                 </tr>
               </thead>
@@ -221,28 +206,6 @@ export default function SocialMediaPostYearMonthsPage() {
                       <td className="text-xs font-semibold text-[#2e844a]">{row.publishedCount}</td>
                       <td className="text-xs font-semibold text-purple-700">{row.scheduledCount}</td>
                       <td className="text-xs font-semibold text-[#032d60]">{row.tasksCount}</td>
-                      <td>
-                        {row.missingPastDays > 0 ? (
-                          <span className="inline-flex rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                            {row.missingPastDays}d missing
-                          </span>
-                        ) : (
-                          <span className="text-xs text-[#706e6b]">0</span>
-                        )}
-                      </td>
-                      <td>
-                        <div className="flex w-28 items-center gap-2">
-                          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-100">
-                            <div
-                              className="h-full rounded-full bg-[#0176d3]"
-                              style={{ width: `${Math.min(100, row.coveragePct || 0)}%` }}
-                            />
-                          </div>
-                          <span className="whitespace-nowrap text-[11px] font-semibold text-[#444444]">
-                            {row.coveredDays}/{row.totalDays}d
-                          </span>
-                        </div>
-                      </td>
                       <td>
                         <span
                           className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${

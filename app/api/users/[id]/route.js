@@ -3,6 +3,7 @@ import { getSupabaseServerClient } from "../../../../lib/supabaseServer";
 import { getSessionFromCookies } from "../../../../lib/authSession";
 import { hashPassword } from "../../../../lib/passwords";
 import { computeAutoNumberMap } from "../../../../lib/objectUtils";
+import { getIsUserManager, setUserManagerFlag } from "../../../../lib/userManagerStore";
 
 export async function GET(_req, { params }) {
   try {
@@ -34,11 +35,13 @@ export async function GET(_req, { params }) {
     if (!data) return NextResponse.json({ error: "User not found." }, { status: 404 });
     const { data: allIds } = await supabase.from("users").select("id,created_at");
     const numMap = computeAutoNumberMap(allIds || [data], "USR", 3);
+    const isManager = await getIsUserManager(supabase, data.id);
     return NextResponse.json({
       user: {
         ...data,
         auto_number: numMap.get(String(data.id)) || "USR-001",
         status: data.status || "Active",
+        is_manager: isManager,
       },
     });
   } catch (e) {
@@ -75,35 +78,58 @@ export async function PATCH(req, { params }) {
       }
       patch.password = await hashPassword(body.password.trim());
     }
-    if (Object.keys(patch).length === 0) {
+    const hasManagerUpdate =
+      Object.prototype.hasOwnProperty.call(body || {}, "is_manager") ||
+      Object.prototype.hasOwnProperty.call(body || {}, "isManager");
+    const nextIsManager = Boolean(body?.is_manager ?? body?.isManager);
+
+    if (Object.keys(patch).length === 0 && !hasManagerUpdate) {
       return NextResponse.json({ error: "No valid fields to update." }, { status: 400 });
     }
 
     const supabase = getSupabaseServerClient();
-    const { data, error } = await supabase
-      .from("users")
-      .update(patch)
-      .eq("id", id)
-      .select("id,name,email,role,avatar,is_admin,status,created_at")
-      .single();
-    if (error && String(error.message || "").includes("status")) {
-      delete patch.status;
-      const fallback = await supabase
+    let updatedUserRow = null;
+    if (Object.keys(patch).length > 0) {
+      const { data, error } = await supabase
         .from("users")
         .update(patch)
         .eq("id", id)
         .select("id,name,email,role,avatar,is_admin,status,created_at")
         .single();
-      if (fallback.error) throw new Error(fallback.error.message);
-      return NextResponse.json({ user: { ...fallback.data, status: body?.status || "Active" } });
-    }
-    if (error) {
-      if (error.code === "23505") {
-        return NextResponse.json({ error: "Email already exists." }, { status: 409 });
+      if (error && String(error.message || "").includes("status")) {
+        delete patch.status;
+        const fallback = await supabase
+          .from("users")
+          .update(patch)
+          .eq("id", id)
+          .select("id,name,email,role,avatar,is_admin,status,created_at")
+          .single();
+        if (fallback.error) throw new Error(fallback.error.message);
+        updatedUserRow = { ...fallback.data, status: body?.status || "Active" };
+      } else if (error) {
+        if (error.code === "23505") {
+          return NextResponse.json({ error: "Email already exists." }, { status: 409 });
+        }
+        throw new Error(error.message);
+      } else {
+        updatedUserRow = { ...data, status: data.status || "Active" };
       }
-      throw new Error(error.message);
+    } else {
+      const { data: existingRow, error: fetchErr } = await supabase
+        .from("users")
+        .select("id,name,email,role,avatar,is_admin,status,created_at")
+        .eq("id", id)
+        .maybeSingle();
+      if (fetchErr) throw new Error(fetchErr.message);
+      if (!existingRow) return NextResponse.json({ error: "User not found." }, { status: 404 });
+      updatedUserRow = { ...existingRow, status: existingRow.status || "Active" };
     }
-    return NextResponse.json({ user: { ...data, status: data.status || "Active" } });
+
+    if (hasManagerUpdate) {
+      await setUserManagerFlag(supabase, id, nextIsManager);
+    }
+    const finalIsManager = hasManagerUpdate ? nextIsManager : await getIsUserManager(supabase, id);
+    return NextResponse.json({ user: { ...updatedUserRow, is_manager: finalIsManager } });
   } catch (e) {
     return NextResponse.json({ error: e?.message || "Failed to update user." }, { status: 500 });
   }

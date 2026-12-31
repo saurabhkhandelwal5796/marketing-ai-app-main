@@ -15,11 +15,12 @@ export async function POST(req) {
     
     // Delete connection row defensively
     try {
-      await supabase
+      const { error } = await supabase
         .from("connected_accounts")
         .delete()
         .eq("user_id", session.id)
         .eq("provider", provider);
+      if (error) throw error;
 
       if (provider === "gmail") {
         await supabase
@@ -28,7 +29,7 @@ export async function POST(req) {
           .eq("user_id", session.id);
       }
     } catch (e) {
-      console.error("Failed to delete from connected_accounts table:", e);
+      return NextResponse.json({ error: e.message || "Disconnect failed." }, { status: 500 });
     }
 
     // Preserve legacy users table fields for linkedin

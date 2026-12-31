@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getSupabaseServerClient } from "../../../../lib/supabaseServer";
 import { getSessionFromCookies, setSessionCookie } from "../../../../lib/authSession";
+import { getIsUserManager } from "../../../../lib/userManagerStore";
 
 export async function POST(req) {
   try {
@@ -22,12 +23,15 @@ export async function POST(req) {
     if (!data) return NextResponse.json({ error: "User not found." }, { status: 404 });
     if (data.is_admin) return NextResponse.json({ error: "Cannot impersonate another admin." }, { status: 400 });
 
+    const isManager = await getIsUserManager(supabase, data.id);
+
     await setSessionCookie({
       id: data.id,
       name: data.name,
       email: data.email,
       role: data.role,
       is_admin: !!data.is_admin,
+      is_manager: isManager,
       status: data.status || "Active",
       company: data.company,
       admin_id: session.id,

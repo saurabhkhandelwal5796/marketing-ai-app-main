@@ -8,6 +8,7 @@ import { formatDateOnlyIST } from "../../lib/objectUtils";
 
 const TASK_TYPES = [
   "LinkedIn Post",
+  "Instagram Post",
   "Social Media Post",
   "Generic Task",
   "Blog Post",
@@ -75,9 +76,13 @@ export default function DayTaskAssignModal({
     setMilestoneId("");
     setAiFocus("");
     setTaskSearch("");
-    const firstDayTask = Array.isArray(dayTasks) && dayTasks.length > 0 ? dayTasks[0] : null;
-    setSelectedExistingTaskId(firstDayTask?.id ? String(firstDayTask.id) : "");
-    setAssignUserId(firstDayTask?.assignee_id ? String(firstDayTask.assignee_id) : "");
+    const preferredDayTask =
+      Array.isArray(dayTasks) && dayTasks.length > 0
+        ? dayTasks.find((t) => !t?.assignee_id || !t?.assignee_name || t.assignee_name === "Unassigned") ||
+          dayTasks[0]
+        : null;
+    setSelectedExistingTaskId(preferredDayTask?.id ? String(preferredDayTask.id) : "");
+    setAssignUserId(preferredDayTask?.assignee_id ? String(preferredDayTask.assignee_id) : "");
   }, [open, targetDate, initialMode, dayTasks]);
 
   useEffect(() => {
@@ -201,7 +206,7 @@ export default function DayTaskAssignModal({
       const formattedDay = targetDate ? formatDateOnlyIST(targetDate) : "this scheduled day";
       const focus =
         aiFocus.trim() ||
-        `Create a LinkedIn Post task scheduled for ${formattedDay} (${targetDate || "today"}) so our team prepares and schedules a post for this slot.`;
+        `Create a ${taskType} task scheduled for ${formattedDay} (${targetDate || "today"}) so our team prepares and schedules a post for this slot.`;
 
       const res = await fetch("/api/generate", {
         method: "POST",
@@ -210,7 +215,7 @@ export default function DayTaskAssignModal({
           step: "task_generate",
           today: targetDate || new Date().toISOString().slice(0, 10),
           company: selectedCampaign?.company || selectedCampaign?.name || "Cloud Certitude",
-          campaign: selectedCampaign?.goal || selectedCampaign?.name || "LinkedIn Brand & Lead Generation",
+          campaign: selectedCampaign?.goal || selectedCampaign?.name || taskType + " Brand & Lead Generation",
           website: selectedCampaign?.website || "",
           description: selectedCampaign?.description || "",
           milestoneTitle: selectedMilestone?.title || "",
@@ -224,8 +229,6 @@ export default function DayTaskAssignModal({
       if (data.description) setDescription(String(data.description));
       if (data.taskType && TASK_TYPES.includes(data.taskType)) {
         setTaskType(data.taskType);
-      } else {
-        setTaskType("LinkedIn Post");
       }
       if (data.priority && PRIORITIES.includes(data.priority)) {
         setPriority(data.priority);
@@ -281,7 +284,7 @@ export default function DayTaskAssignModal({
             status: "To Do",
             campaign_id: campaignId || null,
             campaign_context: selectedCampaign?.name || "",
-            channel_tags: taskType === "LinkedIn Post" ? ["LinkedIn"] : [],
+            channel_tags: taskType === "LinkedIn Post" ? ["LinkedIn"] : taskType === "Instagram Post" ? ["Instagram"] : [],
           }),
         });
         const data = await res.json().catch(() => ({}));
@@ -520,7 +523,7 @@ export default function DayTaskAssignModal({
                   type="text"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder={`e.g., LinkedIn Post for ${displayDay}`}
+                  placeholder={`e.g., ${taskType} for ${displayDay}`}
                   className="w-full rounded-[4px] border border-[#dddbda] bg-white px-3 py-2 text-[13px] text-[#181818] focus:border-[#0176d3] focus:outline-none"
                 />
               </div>

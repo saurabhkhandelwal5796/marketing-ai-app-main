@@ -2,11 +2,8 @@ import { NextResponse } from "next/server";
 import { getSessionFromCookies } from "../../../../lib/authSession";
 import { getSupabaseServerClient } from "../../../../lib/supabaseServer";
 import { checkAndRefreshGoogleToken } from "../../../../lib/googleIntegration";
-import {
-  getLinkedInCredentials,
-  getLinkedInUrn,
-  publishLinkedInPost,
-} from "../../../../lib/linkedinPublish";
+import { createStandaloneApprovalPost } from "../../../../lib/taskPostsStore";
+import { notifyManagersForApproval } from "../../../../lib/notificationsStore";
 
 async function buildRawEmailWithAttachments({ to, cc, bcc, subject, body, attachments, supabase }) {
   const boundary = "AntigravityBoundary__" + Date.now().toString(16);
@@ -200,212 +197,69 @@ export async function POST(req) {
       return NextResponse.json({ success: true, message: "Email sent successfully via Gmail API." });
     }
 
-    if (mode === "post_linkedin") {
-      let { accessToken, authorUrn } = await getLinkedInCredentials(supabase, session.id);
+    if (mode === "post_linkedin" || mode === "post_facebook" || mode === "post_instagram" || mode === "schedule_social") {
+      const platforms = { linkedin: "LinkedIn", instagram: "Instagram", facebook: "Facebook" };
+      const key = mode === "schedule_social" ? String(body.platform || "").trim().toLowerCase() : mode.slice(5);
+      if (!Object.hasOwn(platforms, key) || (mode === "schedule_social" && !body.scheduledAt)) {
+        return NextResponse.json({ error: "Select a supported platform and schedule." }, { status: 400 });
+      }
+      const platform = platforms[key];
+      const contentKey = key + "_post";
+      const postObj = body?.contentByType?.[contentKey] || body?.post || {};
+      const postText = String(postObj?.content || body?.content || "").trim();
+      if (!postText) {
+        return NextResponse.json({ error: `${platform} content is empty.` }, { status: 400 });
+      }
 
-      if (!accessToken) {
+      const postTitle = String(postObj?.subject || body?.title || `${platform} Post`).trim();
+      const postImageUrl = String(postObj?.imageUrl || body?.imageUrl || "").trim();
+
+      if (platform === "Instagram" && !postImageUrl) {
         return NextResponse.json(
-          {
-            error: "LinkedIn account is not connected.",
-            connectRequired: true,
-            connectUrl: "/api/integrations/connect?provider=linkedin",
-          },
-          { status: 428 }
+          { error: "Instagram posts require a media image URL before submitting for approval." },
+          { status: 400 }
         );
       }
 
-      const postText = String(body?.contentByType?.linkedin_post?.content || "").trim();
-      if (!postText) return NextResponse.json({ error: "LinkedIn content is empty." }, { status: 400 });
-      const postTitle = String(body?.contentByType?.linkedin_post?.subject || "LinkedIn Post").trim();
-      const postImageUrl = String(body?.contentByType?.linkedin_post?.imageUrl || "").trim();
-
-      if (!authorUrn) {
-        authorUrn = await getLinkedInUrn(accessToken);
+      let requestedAction = "publish_now";
+      let safeScheduledAt = null;
+      if (body?.scheduledAt) {
+        const ts = Date.parse(String(body.scheduledAt));
+        if (!Number.isFinite(ts) || ts <= Date.now()) {
+          return NextResponse.json(
+            { error: "Please select a future date and time to schedule this post." },
+            { status: 400 }
+          );
+        }
+        requestedAction = "schedule";
+        safeScheduledAt = new Date(ts).toISOString();
       }
 
-      await publishLinkedInPost({
-        accessToken,
-        authorUrn,
-        text: postText,
-        imageUrl: postImageUrl,
+      const nowIso = new Date().toISOString();
+      const post = await createStandaloneApprovalPost(supabase, {
+        userId: session.id,
+        platform,
         title: postTitle,
+        content: postText,
+        imageUrl: postImageUrl,
+        hashtags: Array.isArray(postObj?.hashtags) ? postObj.hashtags : [],
+        status: "Pending Approval",
+        approvalStatus: "Pending",
+        requestedAction,
+        scheduledAt: safeScheduledAt,
+        requestedById: String(session.id),
+        requestedByName: String(session.name || session.email || ""),
+        requestedAt: nowIso,
+        createdBy: String(session.name || session.email || ""),
       });
 
-      try {
-        const nowIso = new Date().toISOString();
-        await supabase.from("create_post_history").insert({
-          user_id: session.id,
-          type: "linkedin_post",
-          platform: "LinkedIn",
-          subject: postTitle,
-          content: postText,
-          status: "Published",
-          company: postImageUrl ? JSON.stringify({ imageUrl: postImageUrl }) : null,
-          sent_via: "Create & Post",
-          created_at: nowIso,
-          updated_at: nowIso,
-        });
-      } catch (histErr) {
-        console.warn("Standalone LinkedIn publish history log warning:", histErr?.message || histErr);
-      }
+      await notifyManagersForApproval(supabase, post, { actor: session });
 
       return NextResponse.json({
         ok: true,
-        message: "Posted on LinkedIn successfully.",
-        meta: { by: session.email, types: selectedTypes },
-      });
-    }
-
-    if (mode === "post_facebook") {
-      const { data: conn } = await supabase
-        .from("connected_accounts")
-        .select("access_token")
-        .eq("user_id", session.id)
-        .eq("provider", "facebook")
-        .eq("connected", true)
-        .maybeSingle();
-
-      const accessToken = conn?.access_token;
-      if (!accessToken) {
-        return NextResponse.json(
-          {
-            error: "Facebook account is not connected.",
-            connectRequired: true,
-            connectUrl: "/api/integrations/connect?provider=facebook",
-          },
-          { status: 428 }
-        );
-      }
-
-      const postText = String(body?.contentByType?.facebook_post?.content || "").trim();
-      if (!postText) return NextResponse.json({ error: "Facebook content is empty." }, { status: 400 });
-
-      const res = await fetch(`https://graph.facebook.com/v12.0/me/feed`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: postText,
-          access_token: accessToken
-        })
-      });
-      const resData = await res.json();
-      if (!res.ok) {
-        throw new Error(resData?.error?.message || "Facebook API call failed.");
-      }
-
-      try {
-        const nowIso = new Date().toISOString();
-        await supabase.from("create_post_history").insert({
-          user_id: session.id,
-          type: "facebook_post",
-          platform: "Facebook",
-          subject: "Facebook Post",
-          content: postText,
-          status: "Published",
-          sent_via: "Create & Post",
-          created_at: nowIso,
-          updated_at: nowIso,
-        });
-      } catch (histErr) {
-        console.warn("Standalone Facebook publish history log warning:", histErr?.message || histErr);
-      }
-
-      return NextResponse.json({
-        ok: true,
-        message: "Posted on Facebook successfully.",
-        meta: { by: session.email, types: selectedTypes },
-      });
-    }
-
-    if (mode === "post_instagram") {
-      const { data: conn } = await supabase
-        .from("connected_accounts")
-        .select("access_token")
-        .eq("user_id", session.id)
-        .eq("provider", "instagram")
-        .eq("connected", true)
-        .maybeSingle();
-
-      const accessToken = conn?.access_token;
-      if (!accessToken) {
-        return NextResponse.json(
-          {
-            error: "Instagram account is not connected.",
-            connectRequired: true,
-            connectUrl: "/api/integrations/connect?provider=instagram",
-          },
-          { status: 428 }
-        );
-      }
-
-      const postText = String(body?.contentByType?.instagram_post?.content || "").trim();
-      if (!postText) return NextResponse.json({ error: "Instagram content is empty." }, { status: 400 });
-      const imageUrl = String(body?.contentByType?.instagram_post?.imageUrl || "").trim();
-
-      const meRes = await fetch(`https://graph.instagram.com/me?fields=id,username&access_token=${accessToken}`);
-      const meData = await meRes.json();
-      if (!meRes.ok) {
-        throw new Error(meData?.error?.message || meData?.error_message || "Instagram API identity check failed.");
-      }
-
-      const userId = meData.id;
-
-      if (!imageUrl) {
-        throw new Error("Instagram posts require a media image URL to publish via API.");
-      }
-
-      // 1. Create media container
-      const containerRes = await fetch(`https://graph.facebook.com/v12.0/${userId}/media`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          image_url: imageUrl,
-          caption: postText,
-          access_token: accessToken
-        })
-      });
-      const containerData = await containerRes.json();
-      if (!containerRes.ok) {
-        throw new Error(containerData?.error?.message || "Failed to create Instagram media container.");
-      }
-
-      const creationId = containerData.id;
-
-      // 2. Publish container
-      const publishRes = await fetch(`https://graph.facebook.com/v12.0/${userId}/media_publish`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          creation_id: creationId,
-          access_token: accessToken
-        })
-      });
-      const publishData = await publishRes.json();
-      if (!publishRes.ok) {
-        throw new Error(publishData?.error?.message || "Failed to publish Instagram media container.");
-      }
-
-      try {
-        const nowIso = new Date().toISOString();
-        await supabase.from("create_post_history").insert({
-          user_id: session.id,
-          type: "instagram_post",
-          platform: "Instagram",
-          subject: "Instagram Post",
-          content: postText,
-          status: "Published",
-          company: imageUrl ? JSON.stringify({ imageUrl }) : null,
-          sent_via: "Create & Post",
-          created_at: nowIso,
-          updated_at: nowIso,
-        });
-      } catch (histErr) {
-        console.warn("Standalone Instagram publish history log warning:", histErr?.message || histErr);
-      }
-
-      return NextResponse.json({
-        ok: true,
-        message: "Posted on Instagram successfully.",
+        pendingApproval: true,
+        post,
+        message: `${platform} post submitted for manager approval. Once a manager approves it in Post for Approval, it will ${requestedAction === "schedule" ? "publish on schedule" : "publish immediately"}.`,
         meta: { by: session.email, types: selectedTypes },
       });
     }

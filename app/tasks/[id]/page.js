@@ -22,6 +22,7 @@ const PRIORITIES = ["Low", "Medium", "High", "Urgent"];
 const TASK_TYPES = [
   "Generic Task",
   "LinkedIn Post",
+  "Instagram Post",
   "Social Media Post",
   "Blog Post",
   "Marketing Video",
@@ -122,7 +123,9 @@ export default function TaskDetailPage({ params }) {
     if (!taskId || taskId === "undefined") return [];
     setLoadingTaskPosts(true);
     try {
-      const postsRes = await fetch(`/api/task-posts?taskId=${encodeURIComponent(taskId)}`);
+      const postsRes = await fetch(`/api/task-posts?taskId=${encodeURIComponent(taskId)}`, {
+        cache: "no-store",
+      });
       const postsData = await postsRes.json();
       if (postsRes.ok && Array.isArray(postsData?.posts)) {
         setTaskPosts(postsData.posts);
@@ -554,13 +557,6 @@ export default function TaskDetailPage({ params }) {
                       </div>
                     </div>
                   ) : null}
-
-                  <div>
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-[#706e6b]">Campaign Context</p>
-                    <div className="mt-1 whitespace-pre-wrap rounded-md border border-[#dddbda] bg-[#fafaf9] px-3 py-2 text-xs text-[#444444]">
-                      {task.campaign_context || "—"}
-                    </div>
-                  </div>
                 </div>
               ),
             },

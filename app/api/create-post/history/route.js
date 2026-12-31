@@ -22,7 +22,8 @@ export async function GET(req) {
     let query = supabase
       .from("create_post_history")
       .select("*", { count: "exact" })
-      .eq("user_id", session.id);
+      .eq("user_id", session.id)
+      .or('type.is.null,type.not.in.("user_notification","user_manager_flag","Task Post")');
 
     // Apply Filters
     if (platform) {
@@ -48,17 +49,16 @@ export async function GET(req) {
 
     const { data, count, error } = await query;
 
-    console.log("Logged User ID:", session.id);
-    console.log("Records Retrieved:", data ? data.length : 0);
-    console.log("Supabase Query Result:", JSON.stringify(data || []));
-
     if (error) {
       console.warn("create_post_history select failed, table might not exist yet:", error.message);
       return NextResponse.json({ records: [], totalCount: 0 });
     }
 
     return NextResponse.json({
-      records: data || [],
+      records: (data || []).map(row => {
+        if (!["task_linkedin_post", "social_post_approval"].includes(row.type)) return row;
+        return { ...row, company: null, type: String(row.platform || "").toLowerCase() + "_post" };
+      }),
       totalCount: count != null ? count : (data ? data.length : 0),
       page,
       limit
@@ -87,6 +87,10 @@ export async function POST(req) {
       sent_via
     } = body;
 
+    const reserved = ["user_notification", "user_manager_flag", "task_linkedin_post", "social_post_approval", "Task Post"];
+    if (reserved.includes(String(type))) {
+      return NextResponse.json({ error: "Use the dedicated workflow for this record." }, { status: 403 });
+    }
     if (!platform) {
       return NextResponse.json({ error: "Platform is required." }, { status: 400 });
     }
@@ -118,6 +122,7 @@ export async function POST(req) {
         .update(row)
         .eq("id", id)
         .eq("user_id", session.id)
+        .or('type.is.null,type.not.in.("user_notification","user_manager_flag","task_linkedin_post","social_post_approval","Task Post")')
         .select()
         .maybeSingle();
 

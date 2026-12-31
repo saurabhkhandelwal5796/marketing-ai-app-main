@@ -120,7 +120,7 @@ export default function AppShell({ children }) {
   };
   useAutoLogout(logout, 20);
 
-  // Global scheduled LinkedIn post ticker (runs silently for signed-in sessions)
+  // Global scheduled social post ticker (runs silently for signed-in sessions)
   useEffect(() => {
     if (isPublicRoute || !sessionUser?.id) return undefined;
     let cancelled = false;
@@ -134,7 +134,7 @@ export default function AppShell({ children }) {
         if (cancelled || !data) return;
         if (data.publishedCount > 0) {
           setScheduledToast(
-            `Published ${data.publishedCount} scheduled LinkedIn ${data.publishedCount === 1 ? "post" : "posts"}!`
+            `Published ${data.publishedCount} scheduled social ${data.publishedCount === 1 ? "post" : "posts"}!`
           );
           if (toastTimer) clearTimeout(toastTimer);
           toastTimer = setTimeout(() => setScheduledToast(""), 5000);
@@ -258,6 +258,7 @@ export default function AppShell({ children }) {
     <div className="min-h-screen max-w-full overflow-x-clip bg-[#f3f3f3]">
       <Sidebar
         isAdmin={!!sessionUser?.is_admin}
+        isManager={!!sessionUser?.is_manager}
         currentUser={sessionUser}
         onOpenProfileModal={openProfileModal}
         onEditProfileNavigate={navigateToUserProfileEditor}

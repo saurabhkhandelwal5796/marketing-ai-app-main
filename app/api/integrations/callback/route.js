@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { exchangeInstagramCode } from "../../../../lib/instagram";
 import { cookies } from "next/headers";
 import { getSessionFromCookies } from "../../../../lib/authSession";
 import { getSupabaseServerClient } from "../../../../lib/supabaseServer";
@@ -9,28 +10,37 @@ function getBaseUrl() {
 
 function resolveSafeReturnPath(raw) {
   const val = String(raw || "").trim();
-  if (val.startsWith("/") && !val.startsWith("//")) return val;
+  if (val.startsWith("/") && !val.startsWith("//") && !/[\\\r\n]/.test(val)) return val;
   return "/create-post";
 }
 
 export async function GET(req) {
   const store = await cookies();
-  const provider = String(store.get("oauth_provider")?.value || "").toLowerCase();
-  const returnTo = resolveSafeReturnPath(store.get("oauth_return_to")?.value);
-  
+  const url = new URL(req.url);
+  const state = url.searchParams.get("state") || "";
+  const key = "oauth_" + state;
+  const saved = /^[a-z]+_[a-f0-9]{48}$/.test(state) && store.get(key)?.value;
+  const ctx = saved ? JSON.parse(saved) : {};
+  const session = await getSessionFromCookies();
+  if (!session) return NextResponse.redirect(getBaseUrl() + "/auth");
+  if (!saved || ctx.user !== session.id) {
+    return NextResponse.redirect(getBaseUrl() + "/platform-integration?error=state_error");
+  }
+  const provider = ctx.provider;
+  const finish = (error) => {
+    const target = new URL(getBaseUrl() + resolveSafeReturnPath(ctx.returnTo));
+    if (error) {
+      target.searchParams.set("error", error);
+      target.searchParams.set("provider", provider);
+    } else target.searchParams.set("connected", provider);
+    const res = NextResponse.redirect(target);
+    res.cookies.set(key, "", { maxAge: 0, path: "/api/integrations/callback" });
+    return res;
+  };
   try {
-    const session = await getSessionFromCookies();
-    if (!session) return NextResponse.redirect(`${getBaseUrl()}/auth`);
-
-    const url = new URL(req.url);
-    const code = String(url.searchParams.get("code") || "");
-    const state = String(url.searchParams.get("state") || "");
-    const savedState = String(store.get("oauth_state")?.value || "");
-
-    if (!code || !state || !savedState || state !== savedState) {
-      return NextResponse.redirect(`${getBaseUrl()}${returnTo}?error=state_error&provider=${provider}`);
-    }
-
+    const code = url.searchParams.get("code");
+    if (!code) return finish("Authorization cancelled. Please try again.");
+    let account = {};
     let accessToken = null;
     let displayName = "";
     let emailAddress = "";
@@ -38,6 +48,7 @@ export async function GET(req) {
     const redirectUri = `${getBaseUrl()}/api/integrations/callback`;
 
     if (provider === "linkedin") {
+      account.provider_user_id = null;
       const clientId = process.env.LINKEDIN_CLIENT_ID;
       const clientSecret = process.env.LINKEDIN_CLIENT_SECRET;
       
@@ -64,6 +75,7 @@ export async function GET(req) {
         });
         const userInfo = await userInfoRes.json();
         if (userInfoRes.ok && userInfo) {
+          if (userInfo.sub) account.provider_user_id = String(userInfo.sub);
           displayName = userInfo.name || `${userInfo.given_name || ""} ${userInfo.family_name || ""}`.trim();
           emailAddress = userInfo.email || "";
         }
@@ -77,37 +89,16 @@ export async function GET(req) {
         });
         const meData = await meRes.json();
         if (meRes.ok && meData) {
+          if (meData.id) account.provider_user_id = String(meData.id);
           displayName = `${meData.localizedFirstName || ""} ${meData.localizedLastName || ""}`.trim() || meData.id;
         }
       }
     } 
     else if (provider === "instagram") {
-      const clientId = process.env.INSTAGRAM_CLIENT_ID;
-      const clientSecret = process.env.INSTAGRAM_CLIENT_SECRET;
-
-      const tokenRes = await fetch("https://api.instagram.com/oauth/access_token", {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          client_id: clientId,
-          client_secret: clientSecret,
-          grant_type: "authorization_code",
-          redirect_uri: redirectUri,
-          code,
-        }),
-      });
-      const tokenData = await tokenRes.json();
-      if (!tokenRes.ok || !tokenData?.access_token) {
-        throw new Error(tokenData?.error_message || "Instagram token exchange failed");
-      }
-      accessToken = tokenData.access_token;
-      
-      const meRes = await fetch(`https://graph.instagram.com/me?fields=id,username&access_token=${accessToken}`);
-      const meData = await meRes.json();
-      if (meRes.ok && meData) {
-        displayName = meData.username || meData.id;
-      }
-    } 
+      account = await exchangeInstagramCode(code, redirectUri);
+      accessToken = account.access_token;
+      displayName = account.display_name;
+    }
     else if (provider === "facebook") {
       const clientId = process.env.FACEBOOK_CLIENT_ID;
       const clientSecret = process.env.FACEBOOK_CLIENT_SECRET;
@@ -203,23 +194,17 @@ export async function GET(req) {
         email_address: emailAddress || null,
         display_name: displayName || null,
         access_token: accessToken,
+        ...account,
       }, { onConflict: "user_id,provider" });
 
     if (dbError) {
       throw new Error(`Database save error: ${dbError.message}`);
     }
 
-    const res = NextResponse.redirect(`${getBaseUrl()}${returnTo}?connected=${provider}`);
-    res.cookies.set("oauth_state", "", { maxAge: 0, path: "/" });
-    res.cookies.set("oauth_provider", "", { maxAge: 0, path: "/" });
-    res.cookies.set("oauth_return_to", "", { maxAge: 0, path: "/" });
-    return res;
+    return finish();
   } catch (e) {
-    console.error("OAuth callback error:", e);
-    const res = NextResponse.redirect(`${getBaseUrl()}${returnTo}?error=${encodeURIComponent(e.message || "auth_failed")}&provider=${provider}`);
-    res.cookies.set("oauth_state", "", { maxAge: 0, path: "/" });
-    res.cookies.set("oauth_provider", "", { maxAge: 0, path: "/" });
-    res.cookies.set("oauth_return_to", "", { maxAge: 0, path: "/" });
-    return res;
+    return finish(provider === "instagram"
+      ? "Instagram connection failed. Check the professional account, permissions and callback URL."
+      : e.message || "auth_failed");
   }
 }

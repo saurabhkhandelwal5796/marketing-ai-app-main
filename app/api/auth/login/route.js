@@ -3,6 +3,7 @@ import { getSupabaseServerClient } from "../../../../lib/supabaseServer";
 import { setSessionCookie } from "../../../../lib/authSession";
 import { verifyPassword } from "../../../../lib/passwords";
 import { checkAndRefreshGoogleToken } from "../../../../lib/googleIntegration";
+import { getIsUserManager } from "../../../../lib/userManagerStore";
 
 export async function POST(req) {
   try {
@@ -42,12 +43,15 @@ export async function POST(req) {
       console.error("Login Google token refresh check failed:", gErr);
     }
 
+    const isManager = await getIsUserManager(supabase, data.id);
+
     await setSessionCookie({
       id: data.id,
       name: data.name,
       email: data.email,
       role: data.role,
       is_admin: !!data.is_admin,
+      is_manager: isManager,
       company: data.company,
       status,
     });
@@ -58,6 +62,7 @@ export async function POST(req) {
         email: data.email,
         role: data.role,
         is_admin: !!data.is_admin,
+        is_manager: isManager,
         company: data.company,
       },
     });

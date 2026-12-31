@@ -1,7 +1,8 @@
+import { composeSocialCaption } from "../../../lib/socialCaption";
 import { NextResponse } from "next/server";
 import { getSessionFromCookies } from "../../../lib/authSession";
 import { getSupabaseServerClient } from "../../../lib/supabaseServer";
-import { listTaskPosts } from "../../../lib/taskPostsStore";
+import { listStandaloneApprovalPosts, listTaskPosts } from "../../../lib/taskPostsStore";
 import { computeAutoNumberMap } from "../../../lib/objectUtils";
 
 const MONTH_NAMES = [
@@ -57,10 +58,11 @@ function getDaysInYear(year) {
   return isLeapYear(year) ? 366 : 365;
 }
 
-function buildDayStatus({ isPast, publishedCount, scheduledCount, draftCount, tasksCount }) {
+function buildDayStatus({ isPast, publishedCount, scheduledCount, draftCount, tasksCount, assignedTasksCount = 0 }) {
   if (publishedCount > 0) return "Published";
   if (scheduledCount > 0) return "Scheduled";
-  if (draftCount > 0 || tasksCount > 0) return "Task Assigned";
+  if (draftCount > 0 || assignedTasksCount > 0) return "Task Assigned";
+  if (tasksCount > 0) return "Task Unassigned";
   if (isPast) return "No Post Published";
   return "Unscheduled";
 }
@@ -77,19 +79,35 @@ export async function GET(req) {
 
     const supabase = getSupabaseServerClient();
 
-    // 1. Fetch Task Posts (LinkedIn drafts/finalized/scheduled/published)
-    const taskPosts = await listTaskPosts(supabase, {
-      userId: session.id,
-      isAdmin: !!session.is_admin,
-    });
+    // 1. Fetch Task Posts + Standalone Social Approval Posts
+    const [taskPosts, standaloneApprovalPosts] = await Promise.all([
+      listTaskPosts(supabase, {
+        userId: session.id,
+        isAdmin: !!session.is_admin,
+      }),
+      listStandaloneApprovalPosts(supabase, {
+        userId: session.id,
+        isAdmin: !!session.is_admin,
+      }),
+    ]);
 
-    // 2. Fetch standalone social posts from create_post_history (non-task_linkedin_post)
+    // 2. Fetch legacy standalone social posts from create_post_history (excluding emails, task mirrors, generation logs & system flags)
+    const ALLOWED_LEGACY_POST_STATUSES = new Set([
+      "published",
+      "posted",
+      "posted to linkedin",
+      "sent",
+      "scheduled",
+      "pending approval",
+      "rejected",
+      "failed",
+    ]);
     let standalonePosts = [];
     try {
       let histQ = supabase
         .from("create_post_history")
         .select("*")
-        .neq("type", "task_linkedin_post")
+        .not("type", "in", '("task_linkedin_post","social_post_approval","user_manager_flag","user_notification","Task Post")')
         .order("created_at", { ascending: false })
         .limit(500);
       if (!session.is_admin) histQ = histQ.eq("user_id", session.id);
@@ -97,7 +115,14 @@ export async function GET(req) {
       if (!histErr && Array.isArray(histData)) {
         standalonePosts = histData.filter((h) => {
           const plat = String(h?.platform || "").toLowerCase();
-          return !plat.includes("gmail") && !plat.includes("outlook") && !plat.includes("email");
+          const st = String(h?.status || "").trim().toLowerCase();
+          return (
+            plat !== "system" &&
+            !plat.includes("gmail") &&
+            !plat.includes("outlook") &&
+            !plat.includes("email") &&
+            ALLOWED_LEGACY_POST_STATUSES.has(st)
+          );
         });
       }
     } catch {}
@@ -176,26 +201,28 @@ export async function GET(req) {
       return enriched;
     });
 
-    // Combine posts & assign each post to an IST date (YYYY-MM-DD)
+    // Combine posts & assign each post to an IST date (YYYY-MM-DD), keeping accurate statuses
     const normalizedPosts = [
-      ...taskPosts.map((p) => {
+      ...[...taskPosts, ...standaloneApprovalPosts].map((p) => {
         const linkedTask = p.taskId ? taskById.get(String(p.taskId)) || null : null;
         const effectiveIso =
           p.status === "Published"
             ? p.publishedAt || p.updatedAt || p.createdAt
             : p.status === "Scheduled"
             ? p.scheduledAt
-            : p.scheduledAt || linkedTask?.due_date || p.updatedAt || p.createdAt;
+            : p.scheduledAt || p.requestedAt || linkedTask?.due_date || p.updatedAt || p.createdAt;
         return {
           id: p.id,
-          source: "task_post",
-          taskId: p.taskId,
+          source: p.sourceType || (p.taskId ? "task_post" : "create_post"),
+          taskId: p.taskId || null,
           taskAutoNumber: p.taskAutoNumber || linkedTask?.auto_number || "",
           taskTitle: p.taskTitle || linkedTask?.title || "",
-          assigneeName: linkedTask?.assignee_name || p.createdBy || "",
+          assigneeName: linkedTask?.assignee_name || p.requestedByName || p.createdBy || "",
           platform: p.platform || "LinkedIn",
-          title: p.title || p.taskTitle || "LinkedIn Post",
-          content: p.content || "",
+          title: p.title || p.taskTitle || `${p.platform || "Social"} Post`,
+          content: composeSocialCaption(p),
+          accountName: p.accountName,
+          externalId: p.externalId,
           imageUrl: p.imageUrl || "",
           status: p.status || "Draft",
           scheduledAt: p.scheduledAt || null,
@@ -213,7 +240,9 @@ export async function GET(req) {
         } catch {}
         const rawStatus = String(h.status || "Published").trim();
         const normalizedStatus =
-          rawStatus === "Posted" || rawStatus === "Sent" ? "Published" : rawStatus;
+          rawStatus === "Posted" || rawStatus === "Sent" || rawStatus === "Posted to LinkedIn"
+            ? "Published"
+            : rawStatus;
         return {
           id: `hist-${h.id}`,
           source: "create_post",
@@ -258,7 +287,10 @@ export async function GET(req) {
       const dayTasks = tasksByDate.get(dayParam) || [];
       const publishedCount = dayPosts.filter((p) => p.status === "Published").length;
       const scheduledCount = dayPosts.filter((p) => p.status === "Scheduled").length;
-      const draftCount = dayPosts.filter((p) => p.status !== "Published" && p.status !== "Scheduled").length;
+      const draftCount = dayPosts.filter(
+        (p) => p.status !== "Published" && p.status !== "Scheduled" && p.status !== "Rejected"
+      ).length;
+      const assignedTasksCount = dayTasks.filter((t) => Boolean(t.assignee_id)).length;
       const isPast = dayParam < todayIST;
       const isToday = dayParam === todayIST;
       const dt = new Date(`${dayParam}T12:00:00Z`);
@@ -281,6 +313,7 @@ export async function GET(req) {
             scheduledCount,
             draftCount,
             tasksCount: dayTasks.length,
+            assignedTasksCount,
           }),
           publishedCount,
           scheduledCount,
@@ -309,7 +342,10 @@ export async function GET(req) {
         const dayTasks = tasksByDate.get(dateStr) || [];
         const publishedCount = dayPosts.filter((p) => p.status === "Published").length;
         const scheduledCount = dayPosts.filter((p) => p.status === "Scheduled").length;
-        const draftCount = dayPosts.filter((p) => p.status !== "Published" && p.status !== "Scheduled").length;
+        const draftCount = dayPosts.filter(
+          (p) => p.status !== "Published" && p.status !== "Scheduled" && p.status !== "Rejected"
+        ).length;
+        const assignedTasksCount = dayTasks.filter((t) => Boolean(t.assignee_id)).length;
         const isPast = dateStr < todayIST;
         const isToday = dateStr === todayIST;
         const dt = new Date(`${dateStr}T12:00:00Z`);
@@ -328,6 +364,7 @@ export async function GET(req) {
             scheduledCount,
             draftCount,
             tasksCount: dayTasks.length,
+            assignedTasksCount,
           }),
           publishedCount,
           scheduledCount,
@@ -374,7 +411,9 @@ export async function GET(req) {
           const dt = tasksByDate.get(dateStr) || [];
           const pub = dp.filter((p) => p.status === "Published").length;
           const sched = dp.filter((p) => p.status === "Scheduled").length;
-          const drft = dp.filter((p) => p.status !== "Published" && p.status !== "Scheduled").length;
+          const drft = dp.filter(
+            (p) => p.status !== "Published" && p.status !== "Scheduled" && p.status !== "Rejected"
+          ).length;
 
           publishedCount += pub;
           scheduledCount += sched;
@@ -452,7 +491,9 @@ export async function GET(req) {
           if (!dateStr.startsWith(prefix)) continue;
           const pub = dp.filter((p) => p.status === "Published").length;
           const sched = dp.filter((p) => p.status === "Scheduled").length;
-          const drft = dp.filter((p) => p.status !== "Published" && p.status !== "Scheduled").length;
+          const drft = dp.filter(
+            (p) => p.status !== "Published" && p.status !== "Scheduled" && p.status !== "Rejected"
+          ).length;
           publishedCount += pub;
           scheduledCount += sched;
           draftCount += drft;

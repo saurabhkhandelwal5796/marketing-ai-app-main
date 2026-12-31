@@ -5,9 +5,11 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BarChart3,
+  Bell,
   BookOpen,
   CalendarCheck,
   CalendarDays,
+  Check,
   ChevronDown,
   ClipboardList,
   Flag,
@@ -19,21 +21,24 @@ import {
   Plus,
   ScrollText,
   Search,
+  ShieldCheck,
   Sparkles,
   UserCircle2,
   Users,
   UsersRound,
 } from "lucide-react";
+import { formatDateTimeIST } from "../lib/objectUtils";
 
 const navItems = [
   { href: "/dashboard", label: "Dashboard", icon: BarChart3, primary: true },
-  { href: "/linkedin-integration", label: "LinkedIn Integration", icon: Link2, primary: true },
+  { href: "/platform-integration", label: "Platform Integration", icon: Link2, primary: false },
   { href: "/campaigns", label: "Campaign", icon: Megaphone, primary: true },
   { href: "/milestones", label: "Milestones", icon: Flag, primary: true },
   { href: "/my-tasks", label: "Task", icon: ClipboardList, primary: true },
   { href: "/create-post", label: "Create & Post", icon: Sparkles, primary: true },
   { href: "/post-schedule", label: "Social Media Post", icon: CalendarCheck, primary: true },
-  { href: "/target-audience", label: "Target Audience", icon: Users, primary: true },
+  { href: "/post-approvals", label: "Post for Approval", icon: ShieldCheck, managerOnly: true, primary: true },
+  { href: "/target-audience", label: "Target Audience", icon: Users, primary: false },
   { href: "/email-templates", label: "Email Templates", icon: Mail, primary: true },
   { href: "/calendar", label: "Calendar", icon: CalendarDays, primary: true },
   { href: "/audit-trail", label: "Audit Trail", icon: ScrollText, primary: true },
@@ -45,6 +50,7 @@ const navItems = [
 
 export default function Sidebar({
   isAdmin = false,
+  isManager = false,
   currentUser,
   onOpenProfileModal,
   onEditProfileNavigate,
@@ -57,6 +63,10 @@ export default function Sidebar({
   const [isMoreOpen, setIsMoreOpen] = useState(false);
   const [isLauncherOpen, setIsLauncherOpen] = useState(false);
   const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
+  const [isNotifOpen, setIsNotifOpen] = useState(false);
+  const [notifications, setNotifications] = useState([]);
+  const [unreadNotifCount, setUnreadNotifCount] = useState(0);
+  const [notifLoading, setNotifLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [recordResults, setRecordResults] = useState([]);
@@ -67,6 +77,7 @@ export default function Sidebar({
   const moreMenuRef = useRef(null);
   const launcherRef = useRef(null);
   const quickAddRef = useRef(null);
+  const notifRef = useRef(null);
   const searchRef = useRef(null);
 
   useEffect(() => {
@@ -75,15 +86,90 @@ export default function Sidebar({
       if (!moreMenuRef.current?.contains(event.target)) setIsMoreOpen(false);
       if (!launcherRef.current?.contains(event.target)) setIsLauncherOpen(false);
       if (!quickAddRef.current?.contains(event.target)) setIsQuickAddOpen(false);
+      if (!notifRef.current?.contains(event.target)) setIsNotifOpen(false);
       if (!searchRef.current?.contains(event.target)) setIsSearchOpen(false);
     };
     document.addEventListener("mousedown", onClickOutside);
     return () => document.removeEventListener("mousedown", onClickOutside);
   }, []);
 
+  useEffect(() => {
+    if (!currentUser?.id) return undefined;
+    let cancelled = false;
+
+    const loadNotifications = () => {
+      fetch("/api/notifications?limit=25", { cache: "no-store" })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (cancelled || !data) return;
+          setNotifications(Array.isArray(data.notifications) ? data.notifications : []);
+          setUnreadNotifCount(Number(data.unreadCount || 0));
+        })
+        .catch(() => {});
+    };
+
+    loadNotifications();
+    const timer = window.setInterval(loadNotifications, 25_000);
+    window.addEventListener("focus", loadNotifications);
+    window.addEventListener("notifications-refresh", loadNotifications);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", loadNotifications);
+      window.removeEventListener("notifications-refresh", loadNotifications);
+    };
+  }, [currentUser?.id, pathname]);
+
+  const handleOpenNotifications = () => {
+    const nextOpen = !isNotifOpen;
+    setIsNotifOpen(nextOpen);
+    if (nextOpen && currentUser?.id) {
+      setNotifLoading(true);
+      fetch("/api/notifications?limit=25", { cache: "no-store" })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (!data) return;
+          setNotifications(Array.isArray(data.notifications) ? data.notifications : []);
+          setUnreadNotifCount(Number(data.unreadCount || 0));
+        })
+        .catch(() => {})
+        .finally(() => setNotifLoading(false));
+    }
+  };
+
+  const handleNotificationClick = (notif) => {
+    if (!notif) return;
+    if (!notif.read) {
+      setNotifications((prev) =>
+        prev.map((item) => (item.id === notif.id ? { ...item, read: true } : item))
+      );
+      setUnreadNotifCount((prev) => Math.max(0, prev - 1));
+      fetch("/api/notifications", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: notif.id }),
+      }).catch(() => {});
+    }
+    setIsNotifOpen(false);
+    if (notif.href) router.push(notif.href);
+  };
+
+  const handleMarkAllNotificationsRead = () => {
+    setNotifications((prev) => prev.map((item) => ({ ...item, read: true })));
+    setUnreadNotifCount(0);
+    fetch("/api/notifications", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ markAll: true }),
+    }).catch(() => {});
+  };
+
   const visibleItems = useMemo(
-    () => navItems.filter((item) => !item.adminOnly || isAdmin),
-    [isAdmin]
+    () =>
+      navItems.filter(
+        (item) => (!item.adminOnly || isAdmin) && (!item.managerOnly || isManager)
+      ),
+    [isAdmin, isManager]
   );
 
   // Warm-prefetch primary routes on idle so switching tabs feels instantaneous
@@ -384,12 +470,12 @@ export default function Sidebar({
                   Schedule Meeting
                 </Link>
                 <Link
-                  href="/linkedin-integration"
+                  href="/platform-integration"
                   onClick={() => setIsQuickAddOpen(false)}
                   className="no-hover-lift flex items-center gap-2 px-3 py-1.5 text-xs font-medium text-[#181818] hover:bg-[#eef4ff] hover:text-[#0176d3] dark:text-slate-200"
                 >
                   <Link2 size={13} className="text-[#0176d3]" />
-                  Connect LinkedIn
+                  Platform Integration
                 </Link>
                 {isAdmin ? (
                   <Link
@@ -413,6 +499,115 @@ export default function Sidebar({
           >
             <HelpCircle size={16} />
           </Link>
+
+          {/* Salesforce-style Bell Notification Menu */}
+          <div className="relative" ref={notifRef}>
+            <button
+              type="button"
+              onClick={handleOpenNotifications}
+              title="Notifications"
+              aria-label="Notifications"
+              className="no-hover-lift relative flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[#444444] transition hover:bg-[#f3f3f3] hover:text-[#0176d3] dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              <Bell size={16} />
+              {unreadNotifCount > 0 ? (
+                <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#ba0517] px-1 text-[9px] font-bold leading-none text-white shadow-2xs">
+                  {unreadNotifCount > 9 ? "9+" : unreadNotifCount}
+                </span>
+              ) : null}
+            </button>
+
+            {isNotifOpen ? (
+              <div className="absolute right-0 top-full mt-1.5 z-50 w-80 sm:w-96 overflow-hidden rounded-lg border border-[#dddbda] bg-white shadow-xl dark:border-slate-700 dark:bg-slate-800">
+                <div className="flex items-center justify-between border-b border-[#dddbda] bg-[#fafaf9] px-3.5 py-2.5 dark:border-slate-700 dark:bg-slate-900">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-[#032d60] dark:text-white">
+                      Notifications
+                    </span>
+                    {unreadNotifCount > 0 ? (
+                      <span className="rounded-full bg-[#eef4ff] px-2 py-0.5 text-[10px] font-bold text-[#0176d3]">
+                        {unreadNotifCount} unread
+                      </span>
+                    ) : null}
+                  </div>
+                  {unreadNotifCount > 0 ? (
+                    <button
+                      type="button"
+                      onClick={handleMarkAllNotificationsRead}
+                      className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-[#0176d3] hover:underline"
+                    >
+                      <Check size={11} />
+                      Mark all read
+                    </button>
+                  ) : null}
+                </div>
+
+                <div className="max-h-80 divide-y divide-[#f3f3f3] overflow-y-auto custom-sidebar-scroll dark:divide-slate-700">
+                  {notifLoading && notifications.length === 0 ? (
+                    <div className="px-4 py-6 text-center text-xs text-[#706e6b]">
+                      Loading notifications...
+                    </div>
+                  ) : notifications.length === 0 ? (
+                    <div className="px-4 py-8 text-center">
+                      <Bell size={20} className="mx-auto mb-1.5 text-[#c9c9c9]" />
+                      <p className="text-xs font-semibold text-[#444444] dark:text-slate-300">
+                        No notifications yet
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-[#706e6b]">
+                        Task assignments, approval requests, and scheduled meetings will appear here.
+                      </p>
+                    </div>
+                  ) : (
+                    notifications.map((n) => {
+                      const CatIcon =
+                        n.category === "post_approval"
+                          ? ShieldCheck
+                          : n.category === "meeting_scheduled"
+                          ? CalendarDays
+                          : ClipboardList;
+                      const iconColor =
+                        n.category === "post_approval"
+                          ? "bg-amber-50 text-amber-700 border-amber-200"
+                          : n.category === "meeting_scheduled"
+                          ? "bg-purple-50 text-purple-700 border-purple-200"
+                          : "bg-[#eef4ff] text-[#0176d3] border-blue-200";
+
+                      return (
+                        <button
+                          key={n.id}
+                          type="button"
+                          onClick={() => handleNotificationClick(n)}
+                          className={`no-hover-lift flex w-full cursor-pointer items-start gap-2.5 px-3.5 py-2.5 text-left transition hover:bg-[#f3f6fb] dark:hover:bg-slate-700 ${
+                            !n.read ? "bg-[#f4f8ff] dark:bg-slate-800/80" : "bg-white dark:bg-slate-800"
+                          }`}
+                        >
+                          <div className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border ${iconColor}`}>
+                            <CatIcon size={13} />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-start justify-between gap-1.5">
+                              <p className={`text-xs leading-snug ${!n.read ? "font-bold text-[#032d60] dark:text-white" : "font-semibold text-[#181818] dark:text-slate-200"}`}>
+                                {n.title}
+                              </p>
+                              {!n.read ? (
+                                <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#0176d3]" title="Unread" />
+                              ) : null}
+                            </div>
+                            <p className="mt-0.5 line-clamp-2 text-[11px] text-[#444444] dark:text-slate-300">
+                              {n.message}
+                            </p>
+                            <p className="mt-1 text-[10px] text-[#706e6b]">
+                              {n.createdAt ? formatDateTimeIST(n.createdAt) : "Just now"}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            ) : null}
+          </div>
 
           <div className="relative" ref={userMenuRef}>
             <button

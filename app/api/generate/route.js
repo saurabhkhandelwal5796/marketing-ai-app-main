@@ -728,7 +728,7 @@ Rules:
 - Choose realistic start_date (>= ${safeToday}) and end_date (1-4 weeks after start_date unless the request implies otherwise).
 - Write a practical, specific milestone title and description tailored to the company and campaign.
 - Include 4-6 suggested tasks that execute this milestone.
-- Each taskType MUST be one of: Generic Task, LinkedIn Post, Social Media Post, Blog Post, Marketing Video, Cold Email Campaign, Company Research, Email Newsletter, Campaign Analysis, Sales Coordination.
+- Each taskType MUST be one of: Generic Task, LinkedIn Post, Instagram Post, Social Media Post, Blog Post, Marketing Video, Cold Email Campaign, Company Research, Email Newsletter, Campaign Analysis, Sales Coordination.
 - Each priority MUST be one of: Low, Medium, High, Urgent.
 - Keep tasks concrete and actionable.`;
 
@@ -894,7 +894,7 @@ Rules:
 - Milestones must be sequential and non-overlapping within the campaign timeline.
 - Each milestone must include 1-2 paragraphs description (no bullet-only content).
 - Each milestone must include 3-8 tasks depending on the milestone scope.
-- Each task_type must be one of: Generic Task, Company Research, LinkedIn Post, Social Media Post, Blog Post, Marketing Video, Cold Email Campaign, Email Newsletter, Campaign Analysis, Sales Coordination.
+- Each task_type must be one of: Generic Task, Company Research, LinkedIn Post, Instagram Post, Social Media Post, Blog Post, Marketing Video, Cold Email Campaign, Email Newsletter, Campaign Analysis, Sales Coordination.
 - Be specific and actionable for THIS campaign and these checkpoints.`;
 
       const raw = await callOpenAI({
@@ -1020,7 +1020,7 @@ ${userMessage}
 - Choose the RIGHT number of milestones (2-12) based on the requested duration and complexity.
 - Milestones must be sequential and non-overlapping.
 - Each milestone must include 3-8 tasks depending on scope.
-- Each task_type must be one of: Generic Task, Company Research, LinkedIn Post, Social Media Post, Blog Post, Marketing Video, Cold Email Campaign, Email Newsletter, Campaign Analysis, Sales Coordination.
+- Each task_type must be one of: Generic Task, Company Research, LinkedIn Post, Instagram Post, Social Media Post, Blog Post, Marketing Video, Cold Email Campaign, Email Newsletter, Campaign Analysis, Sales Coordination.
 - ai_message: be specific about what you changed (e.g. "Extended timeline from 3 to 6 months, added 3 new milestones for Q2 activities").
 - The milestones array must contain ALL milestones (both changed and unchanged ones).`;
 
@@ -1513,7 +1513,7 @@ Campaign context:
 - User task focus/request: ${userPrompt || "Create a high-impact next task tailored to this campaign and milestone."}
 
 Rules:
-- taskType MUST be one of: Generic Task, LinkedIn Post, Social Media Post, Blog Post, Marketing Video, Cold Email Campaign, Company Research, Email Newsletter, Campaign Analysis, Sales Coordination.
+- taskType MUST be one of: Generic Task, LinkedIn Post, Instagram Post, Social Media Post, Blog Post, Marketing Video, Cold Email Campaign, Company Research, Email Newsletter, Campaign Analysis, Sales Coordination.
 - priority MUST be one of: Low, Medium, High, Urgent.
 - suggested_due_date must be >= ${safeToday} (YYYY-MM-DD).
 - channelTags: 1 to 3 relevant short marketing channel tags (e.g., LinkedIn, Email, Website, CRM, Video).`;
@@ -1610,7 +1610,7 @@ Rules:
 - Otherwise create 1 focused milestone with 4-6 actionable tasks.
 - Whenever the user describes milestone idea(s), gives constraints/dates/channels, says "create it", "yes", "sounds good", asks for edits/additions, OR Force form generation is true: set "updateForm": true and return the complete updated "milestones" array strictly matching the conversation.
 - Every task MUST include a concrete, specific 1-2 sentence "description" explaining what to execute and deliver.
-- Each taskType MUST be one of: Generic Task, LinkedIn Post, Social Media Post, Blog Post, Marketing Video, Cold Email Campaign, Company Research, Email Newsletter, Campaign Analysis, Sales Coordination.
+- Each taskType MUST be one of: Generic Task, LinkedIn Post, Instagram Post, Social Media Post, Blog Post, Marketing Video, Cold Email Campaign, Company Research, Email Newsletter, Campaign Analysis, Sales Coordination.
 - Each priority MUST be one of: Low, Medium, High, Urgent.`;
 
       const raw = await callOpenAI({
@@ -1729,7 +1729,7 @@ Rules:
 - Whenever the user asks for multiple tasks (e.g. "3 tasks", "4 tasks", "multiple tasks", "batch of tasks", "for both LinkedIn and email", OR UI Mode Hint is Multiple), return 2-10 distinct tasks!
 - Otherwise return 1 focused task.
 - Whenever the user describes task(s), picks an option, gives priority/channel/deadline feedback, asks to add/modify tasks, OR Force form generation is true: set "updateForm": true and return the complete updated "tasks" array accordingly!
-- taskType MUST be one of: Generic Task, LinkedIn Post, Social Media Post, Blog Post, Marketing Video, Cold Email Campaign, Company Research, Email Newsletter, Campaign Analysis, Sales Coordination.
+- taskType MUST be one of: Generic Task, LinkedIn Post, Instagram Post, Social Media Post, Blog Post, Marketing Video, Cold Email Campaign, Company Research, Email Newsletter, Campaign Analysis, Sales Coordination.
 - priority MUST be one of: Low, Medium, High, Urgent.
 - suggested_due_date must be >= ${safeToday} (YYYY-MM-DD).`;
 

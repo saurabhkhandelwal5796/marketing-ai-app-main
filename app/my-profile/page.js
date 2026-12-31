@@ -876,7 +876,9 @@ export default function MyProfilePage() {
               </div>
             </section>
 
-            {/* LinkedIn Integration Card */}
+            <a href="/platform-integration?provider=instagram" className="block rounded-lg border border-[#dddbda] bg-white p-4 text-sm font-bold text-[#0176d3] hover:underline dark:bg-slate-900">
+              Manage Instagram and LinkedIn in Platform Integration →
+            </a>
             <section className="rounded-lg border border-[#dddbda] bg-white p-4 shadow-2xs">
               <div className="mb-3 flex items-center gap-2.5 border-b border-[#dddbda] pb-2.5">
                 <div className="flex h-7 w-7 items-center justify-center rounded-md bg-[#eef4ff] text-[#0A66C2]">
