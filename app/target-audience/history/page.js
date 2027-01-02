@@ -1,5 +1,7 @@
 "use client";
 
+import UserWorkspace from "../../../components/UserWorkspace";
+
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -24,6 +26,10 @@ import {
 const cx = (...classes) => classes.filter(Boolean).join(" ");
 
 export default function TargetAudienceHistoryPage() {
+  return <UserWorkspace scope="audience" page={WorkspaceContent} />;
+}
+
+function WorkspaceContent({ workspace }) {
   const router = useRouter();
   
   // Storage State
@@ -46,21 +52,21 @@ export default function TargetAudienceHistoryPage() {
   // Load history on mount
   useEffect(() => {
     try {
-      const stored = localStorage.getItem("target_audience_history");
+      const stored = workspace.getItem("target_audience_history");
       if (stored) {
         // eslint-disable-next-line react-hooks/set-state-in-effect
         setHistory(JSON.parse(stored));
       }
     } catch (e) {
-      console.error("Failed to load history from localStorage:", e);
+      console.error("Failed to load history from the workspace:", e);
     }
   }, []);
 
-  // Update localStorage when history changes
+  // Update the workspace when history changes
   const saveHistoryToStore = (updatedHistory) => {
     setHistory(updatedHistory);
     try {
-      localStorage.setItem("target_audience_history", JSON.stringify(updatedHistory));
+      workspace.setItem("target_audience_history", JSON.stringify(updatedHistory));
     } catch (e) {
       console.error("Failed to save updated history:", e);
     }
@@ -92,13 +98,9 @@ export default function TargetAudienceHistoryPage() {
 
     // If deleting currently active session on the main page, clear its reference
     try {
-      const currentActive = localStorage.getItem("target_audience_current_session_id");
+      const currentActive = workspace.getItem("target_audience_current_session_id");
       if (currentActive === sessionId) {
-        localStorage.removeItem("target_audience_current_session_id");
-        localStorage.removeItem("target_audience_chat_messages");
-        localStorage.removeItem("target_audience_companies");
-        localStorage.removeItem("target_audience_employees");
-        localStorage.removeItem("target_audience_batches_count");
+        workspace.removeItem("target_audience_current_session_id");
       }
     } catch (err) {}
 
@@ -199,13 +201,9 @@ export default function TargetAudienceHistoryPage() {
     const updated = history.filter((s) => !selectedSet.has(s.id));
     saveHistoryToStore(updated);
     try {
-      const currentActive = localStorage.getItem("target_audience_current_session_id");
+      const currentActive = workspace.getItem("target_audience_current_session_id");
       if (currentActive && selectedSet.has(currentActive)) {
-        localStorage.removeItem("target_audience_current_session_id");
-        localStorage.removeItem("target_audience_chat_messages");
-        localStorage.removeItem("target_audience_companies");
-        localStorage.removeItem("target_audience_employees");
-        localStorage.removeItem("target_audience_batches_count");
+        workspace.removeItem("target_audience_current_session_id");
       }
     } catch {}
     if (selectedSession && selectedSet.has(selectedSession.id)) {

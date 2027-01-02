@@ -1,5 +1,7 @@
 "use client";
 
+import UserWorkspace from "../../components/UserWorkspace";
+
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 
@@ -300,6 +302,10 @@ function calculateCampaignFit(item) {
 }
 
 export default function TargetAudiencePage() {
+  return <UserWorkspace scope="audience" page={WorkspaceContent} />;
+}
+
+function WorkspaceContent({ workspace }) {
   const [prompt, setPrompt] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -389,12 +395,12 @@ export default function TargetAudiencePage() {
 
   const loadSessionById = (sessionId) => {
     try {
-      const stored = localStorage.getItem("target_audience_history");
+      const stored = workspace.getItem("target_audience_history");
       const history = stored ? JSON.parse(stored) : [];
       const session = history.find(s => s.id === sessionId);
       if (session) {
         setCurrentSessionId(session.id);
-        localStorage.setItem("target_audience_current_session_id", session.id);
+        workspace.setItem("target_audience_current_session_id", session.id);
         setPrompt(session.prompt || "");
         setChatMessages(session.conversation || []);
         setTargetAudience(session.results?.companies || []);
@@ -424,7 +430,7 @@ export default function TargetAudiencePage() {
 
   const saveOrUpdateSession = (sessionId, initialPrompt, chatMsgs, comps, emps, filters, batches, lnStatuses) => {
     try {
-      const stored = localStorage.getItem("target_audience_history");
+      const stored = workspace.getItem("target_audience_history");
       const history = stored ? JSON.parse(stored) : [];
       const index = history.findIndex(s => s.id === sessionId);
       const now = new Date().toISOString();
@@ -452,7 +458,7 @@ export default function TargetAudiencePage() {
       } else {
         history.unshift(sessionObj);
       }
-      localStorage.setItem("target_audience_history", JSON.stringify(history));
+      workspace.setItem("target_audience_history", JSON.stringify(history));
     } catch (e) {
       console.error("Failed to save/update session:", e);
     }
@@ -465,116 +471,27 @@ export default function TargetAudiencePage() {
     }
   }, [chatMessages, chatLoading]);
 
-  // Load lead statuses, chat messages, and list from localStorage on mount
+  // Load lead statuses, chat messages, and list from the workspace on mount
   useEffect(() => {
     try {
-      const stored = localStorage.getItem("target_audience_lead_statuses");
+      const stored = workspace.getItem("target_audience_lead_statuses");
       if (stored) {
         setLeadStatus(JSON.parse(stored));
       }
 
-      // Check query param first
-      if (typeof window !== "undefined") {
-        const params = new URLSearchParams(window.location.search);
-        const qSession = params.get("session");
-        if (qSession) {
-          loadSessionById(qSession);
-          setPageMode("session");
-          return;
-        } else {
-          // If no query param → show list view (sessions dashboard)
-          setPageMode("list");
-          return;
-        }
-      }
-
-      const storedChat = localStorage.getItem("target_audience_chat_messages");
-      if (storedChat) {
-        setChatMessages(JSON.parse(storedChat));
-      }
-
-      const storedCompanies = localStorage.getItem("target_audience_companies");
-      if (storedCompanies) {
-        setTargetAudience(JSON.parse(storedCompanies));
-      }
-
-      const storedEmployees = localStorage.getItem("target_audience_employees");
-      if (storedEmployees) {
-        setEmployees(JSON.parse(storedEmployees));
-      }
-
-      const storedBatches = localStorage.getItem("target_audience_batches_count");
-      if (storedBatches) {
-        setBatchesCount(Number(storedBatches));
-      }
-
-      const storedLinkedIn = localStorage.getItem("target_audience_linkedin_statuses");
-      if (storedLinkedIn) {
-        setLinkedInStatuses(JSON.parse(storedLinkedIn));
-      }
-
-      const storedHide = localStorage.getItem("target_audience_hide_invalid_linkedin");
-      if (storedHide) {
-        setHideInvalidLinkedIn(JSON.parse(storedHide));
-      }
+      const qSession = new URLSearchParams(window.location.search).get("session");
+      if (qSession) loadSessionById(qSession);
+      setPageMode(qSession ? "session" : "list");
     } catch (e) {
-      console.error("Failed to load states from localStorage:", e);
+      console.error("Failed to load states from the workspace:", e);
     }
   }, []);
 
-  // Persist chat and list states to localStorage
-  useEffect(() => {
-    try {
-      localStorage.setItem("target_audience_chat_messages", JSON.stringify(chatMessages));
-    } catch (e) {
-      console.error("Failed to persist chat messages:", e);
-    }
-  }, [chatMessages]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem("target_audience_companies", JSON.stringify(targetAudience));
-    } catch (e) {
-      console.error("Failed to persist companies:", e);
-    }
-  }, [targetAudience]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem("target_audience_employees", JSON.stringify(employees));
-    } catch (e) {
-      console.error("Failed to persist employees:", e);
-    }
-  }, [employees]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem("target_audience_batches_count", String(batchesCount));
-    } catch (e) {
-      console.error("Failed to persist batches count:", e);
-    }
-  }, [batchesCount]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem("target_audience_linkedin_statuses", JSON.stringify(linkedInStatuses));
-    } catch (e) {
-      console.error("Failed to persist linkedin statuses:", e);
-    }
-  }, [linkedInStatuses]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem("target_audience_hide_invalid_linkedin", JSON.stringify(hideInvalidLinkedIn));
-    } catch (e) {
-      console.error("Failed to persist hide invalid linkedin:", e);
-    }
-  }, [hideInvalidLinkedIn]);
-
+  // Each saved session already contains its chat, companies, employees and filters.
   // Load history list from localStorage (used by the list view dashboard)
   const refreshHistoryList = () => {
     try {
-      const stored = localStorage.getItem("target_audience_history");
+      const stored = workspace.getItem("target_audience_history");
       setHistoryList(stored ? JSON.parse(stored) : []);
     } catch (e) {
       setHistoryList([]);
@@ -615,7 +532,7 @@ export default function TargetAudiencePage() {
     setLeadStatus((prev) => {
       const updated = { ...prev, [name]: status };
       try {
-        localStorage.setItem("target_audience_lead_statuses", JSON.stringify(updated));
+        workspace.setItem("target_audience_lead_statuses", JSON.stringify(updated));
       } catch (e) {
         console.error("Failed to save lead status:", e);
       }
@@ -685,17 +602,16 @@ export default function TargetAudiencePage() {
         setLinkedInStatuses(prev => {
           const updated = { ...prev, [item.key]: status };
           try {
-            localStorage.setItem("target_audience_linkedin_statuses", JSON.stringify(updated));
-            const activeSessId = localStorage.getItem("target_audience_current_session_id");
+            const activeSessId = workspace.getItem("target_audience_current_session_id");
             if (activeSessId) {
-              const storedHist = localStorage.getItem("target_audience_history");
+              const storedHist = workspace.getItem("target_audience_history");
               if (storedHist) {
                 const history = JSON.parse(storedHist);
                 const index = history.findIndex(s => s.id === activeSessId);
                 if (index !== -1) {
                   history[index].linkedInStatuses = updated;
                   history[index].updatedAt = new Date().toISOString();
-                  localStorage.setItem("target_audience_history", JSON.stringify(history));
+                  workspace.setItem("target_audience_history", JSON.stringify(history));
                 }
               }
             }
@@ -748,7 +664,7 @@ export default function TargetAudiencePage() {
 
     if (!override) {
       try {
-        const storedHistory = localStorage.getItem("target_audience_history");
+        const storedHistory = workspace.getItem("target_audience_history");
         const history = storedHistory ? JSON.parse(storedHistory) : [];
 
         const clean = (str) => str.toLowerCase().replace(/[^a-z0-9\s]/g, "").split(/\s+/).filter(Boolean);
@@ -793,7 +709,7 @@ export default function TargetAudiencePage() {
 
     const newSessionId = "session_" + Date.now();
     setCurrentSessionId(newSessionId);
-    localStorage.setItem("target_audience_current_session_id", newSessionId);
+    workspace.setItem("target_audience_current_session_id", newSessionId);
     window.history.replaceState(null, '', '?session=' + newSessionId);
 
     const softTimeoutId = setTimeout(() => {
@@ -914,7 +830,7 @@ export default function TargetAudiencePage() {
     const activeSessionId = currentSessionId || "session_" + Date.now();
     if (!currentSessionId) {
       setCurrentSessionId(activeSessionId);
-      localStorage.setItem("target_audience_current_session_id", activeSessionId);
+      workspace.setItem("target_audience_current_session_id", activeSessionId);
       window.history.replaceState(null, '', '?session=' + activeSessionId);
     }
 
@@ -1032,7 +948,7 @@ export default function TargetAudiencePage() {
     const activeSessionId = currentSessionId || "session_" + Date.now();
     if (!currentSessionId) {
       setCurrentSessionId(activeSessionId);
-      localStorage.setItem("target_audience_current_session_id", activeSessionId);
+      workspace.setItem("target_audience_current_session_id", activeSessionId);
       window.history.replaceState(null, '', '?session=' + activeSessionId);
     }
 
@@ -1151,12 +1067,8 @@ export default function TargetAudiencePage() {
     setCurrentPage(1);
     setSearchQuery("");
     setCurrentSessionId(null);
-    localStorage.removeItem("target_audience_current_session_id");
+    workspace.removeItem("target_audience_current_session_id");
     window.history.replaceState(null, '', window.location.pathname);
-    localStorage.removeItem("target_audience_chat_messages");
-    localStorage.removeItem("target_audience_companies");
-    localStorage.removeItem("target_audience_employees");
-    localStorage.removeItem("target_audience_batches_count");
     setPageMode("list");
     refreshHistoryList();
   };
@@ -1172,7 +1084,7 @@ export default function TargetAudiencePage() {
     setCurrentPage(1);
     setSearchQuery("");
     setCurrentSessionId(null);
-    localStorage.removeItem("target_audience_current_session_id");
+    workspace.removeItem("target_audience_current_session_id");
     window.history.replaceState(null, '', '?session=new');
     setPageMode("session");
   };
@@ -1187,10 +1099,10 @@ export default function TargetAudiencePage() {
     if (e) e.stopPropagation();
     if (!window.confirm("Delete this session?")) return;
     try {
-      const stored = localStorage.getItem("target_audience_history");
+      const stored = workspace.getItem("target_audience_history");
       const history = stored ? JSON.parse(stored) : [];
       const updated = history.filter(s => s.id !== sessionId);
-      localStorage.setItem("target_audience_history", JSON.stringify(updated));
+      workspace.setItem("target_audience_history", JSON.stringify(updated));
       setHistoryList(updated);
     } catch (e) {
       console.error("Failed to delete session:", e);
@@ -1200,12 +1112,12 @@ export default function TargetAudiencePage() {
   const toggleFavoriteSession = (sessionId, e) => {
     if (e) e.stopPropagation();
     try {
-      const stored = localStorage.getItem("target_audience_history");
+      const stored = workspace.getItem("target_audience_history");
       const history = stored ? JSON.parse(stored) : [];
       const updated = history.map(s =>
         s.id === sessionId ? { ...s, favorite: !s.favorite, updatedAt: new Date().toISOString() } : s
       );
-      localStorage.setItem("target_audience_history", JSON.stringify(updated));
+      workspace.setItem("target_audience_history", JSON.stringify(updated));
       setHistoryList(updated);
     } catch (e) {
       console.error("Failed to toggle favorite:", e);
@@ -1214,7 +1126,6 @@ export default function TargetAudiencePage() {
 
   const clearConversationMessages = () => {
     setChatMessages([]);
-    localStorage.removeItem("target_audience_chat_messages");
   };
 
   const exportConversationTranscript = () => {
@@ -1332,7 +1243,7 @@ export default function TargetAudiencePage() {
   const trackSessionCsvExport = () => {
     if (!currentSessionId) return;
     try {
-      const stored = localStorage.getItem("target_audience_history");
+      const stored = workspace.getItem("target_audience_history");
       const history = stored ? JSON.parse(stored) : [];
       const index = history.findIndex(s => s.id === currentSessionId);
       if (index !== -1) {
@@ -1340,7 +1251,7 @@ export default function TargetAudiencePage() {
         history[index].exportDate = new Date().toISOString();
         history[index].exportCount = (history[index].exportCount || 0) + 1;
         history[index].updatedAt = new Date().toISOString();
-        localStorage.setItem("target_audience_history", JSON.stringify(history));
+        workspace.setItem("target_audience_history", JSON.stringify(history));
       }
     } catch (e) {
       console.error("Failed to track CSV export in history:", e);
@@ -1546,10 +1457,10 @@ export default function TargetAudiencePage() {
     if (!selectedSessionIds.length) return;
     try {
       const selectedSet = new Set(selectedSessionIds);
-      const stored = localStorage.getItem("target_audience_history");
+      const stored = workspace.getItem("target_audience_history");
       const history = stored ? JSON.parse(stored) : [];
       const updated = history.filter((s) => !selectedSet.has(s.id));
-      localStorage.setItem("target_audience_history", JSON.stringify(updated));
+      workspace.setItem("target_audience_history", JSON.stringify(updated));
       setHistoryList(updated);
       setSelectedSessionIds([]);
       setConfirmBulkDeleteOpen(false);

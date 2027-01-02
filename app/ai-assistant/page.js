@@ -1,5 +1,7 @@
 "use client";
 
+import UserWorkspace from "../../components/UserWorkspace";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
@@ -55,6 +57,10 @@ function formatShortTime(iso) {
 }
 
 export default function AIAssistantPage() {
+  return <UserWorkspace scope="learning" page={WorkspaceContent} />;
+}
+
+function WorkspaceContent({ workspace }) {
   const [currentUser, setCurrentUser] = useState(null);
   const [campaigns, setCampaigns] = useState([]);
 
@@ -118,7 +124,7 @@ export default function AIAssistantPage() {
     fetchProfileAndCampaigns();
 
     try {
-      const storedThreads = localStorage.getItem(STORAGE_KEY);
+      const storedThreads = workspace.getItem(STORAGE_KEY);
       if (storedThreads) {
         const parsed = JSON.parse(storedThreads);
         if (Array.isArray(parsed) && parsed.length > 0) {
@@ -137,7 +143,7 @@ export default function AIAssistantPage() {
       };
       setThreads([initialThread]);
       setActiveThreadId(initialThread.id);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify([initialThread]));
+      // Persist the new thread when the user edits it.
     } catch {}
   }, []);
 
@@ -157,7 +163,7 @@ export default function AIAssistantPage() {
   const persistThreads = useCallback((updated) => {
     setThreads(updated);
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+      workspace.setItem(STORAGE_KEY, JSON.stringify(updated));
     } catch {}
   }, []);
 

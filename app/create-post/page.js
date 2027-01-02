@@ -1368,11 +1368,6 @@ useEffect(() => {
       lastModified: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     };
 
-    setDrafts(prev => [localDraft, ...prev]);
-    showToast(`✓ Draft "${defaultName}" saved successfully!`);
-    setMessage(`Draft "${defaultName}" saved successfully.`);
-    logHistoryEvent(PLATFORM_META[typeId]?.label || typeId, draftContent, draftSubject, 'Draft Saved');
-
     try {
       const res = await fetch("/api/create-post/drafts", {
         method: "POST",
@@ -1380,11 +1375,14 @@ useEffect(() => {
         body: JSON.stringify(localDraft)
       });
       const data = await res.json();
-      if (data?.success) {
-        await loadDraftsFromDb();
-      }
-    } catch (e) {
-      console.warn("API draft save note:", e);
+      if (!res.ok || !data?.success || !data.draft) throw new Error("Draft save failed");
+      setDrafts(prev => [data.draft, ...prev.filter(d => d.id !== data.draft.id)]);
+      showToast("Draft saved successfully.");
+      setMessage("Draft saved successfully.");
+      logHistoryEvent(PLATFORM_META[typeId]?.label || typeId, draftContent, draftSubject, 'Draft Saved');
+    } catch {
+      showToast("Draft not saved. Keep the editor open and retry.");
+      setMessage("Draft not saved. Check your connection and the Supabase drafts table.");
     }
   };
 

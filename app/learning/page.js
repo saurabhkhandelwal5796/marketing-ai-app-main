@@ -1,5 +1,7 @@
 "use client";
 
+import UserWorkspace from "../../components/UserWorkspace";
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BookOpen,
@@ -115,6 +117,10 @@ const calculateBlockBar = (progressPct) => {
 };
 
 export default function LearningPage() {
+  return <UserWorkspace scope="learning" page={WorkspaceContent} />;
+}
+
+function WorkspaceContent({ workspace }) {
   const [currentUser, setCurrentUser] = useState(null);
   
   // Real Database Records States (derived from audit logs)
@@ -247,13 +253,13 @@ export default function LearningPage() {
   // Load local state bookmarks, history list, chats on mount
   useEffect(() => {
     try {
-      const storedBookmarks = localStorage.getItem("learning_bookmarks");
+      const storedBookmarks = workspace.getItem("learning_bookmarks");
       if (storedBookmarks) setBookmarks(JSON.parse(storedBookmarks));
 
-      const storedHistory = localStorage.getItem("learning_history");
+      const storedHistory = workspace.getItem("learning_history");
       if (storedHistory) setHistoryList(JSON.parse(storedHistory));
 
-      const storedThreads = localStorage.getItem("learning_chat_threads");
+      const storedThreads = workspace.getItem("learning_chat_threads");
       if (storedThreads) {
         const parsedThreads = JSON.parse(storedThreads);
         if (Array.isArray(parsedThreads)) {
@@ -342,9 +348,9 @@ export default function LearningPage() {
     if (timeProgress >= 100 && articlesProgress >= 100 && videosProgress >= 100) {
       const todayStr = new Date().toDateString();
       try {
-        const claimedDate = localStorage.getItem("learning_daily_goal_claimed_date");
+        const claimedDate = workspace.getItem("learning_daily_goal_claimed_date");
         if (claimedDate !== todayStr) {
-          localStorage.setItem("learning_daily_goal_claimed_date", todayStr);
+          workspace.setItem("learning_daily_goal_claimed_date", todayStr);
           
           // Log daily goal completion to database
           (async () => {
@@ -670,7 +676,7 @@ export default function LearningPage() {
     const updatedHistory = [entry, ...historyList.filter(h => h.url !== item.url)].slice(0, 5);
     setHistoryList(updatedHistory);
     try {
-      localStorage.setItem("learning_history", JSON.stringify(updatedHistory));
+      workspace.setItem("learning_history", JSON.stringify(updatedHistory));
     } catch {}
 
     window.open(item.url, "_blank");
@@ -700,7 +706,7 @@ export default function LearningPage() {
     const updatedHistory = [entry, ...historyList.filter(h => h.url !== video.url)].slice(0, 5);
     setHistoryList(updatedHistory);
     try {
-      localStorage.setItem("learning_history", JSON.stringify(updatedHistory));
+      workspace.setItem("learning_history", JSON.stringify(updatedHistory));
     } catch {}
 
     setActiveVideo(video);
@@ -718,7 +724,7 @@ export default function LearningPage() {
     }
     setBookmarks(updated);
     try {
-      localStorage.setItem("learning_bookmarks", JSON.stringify(updated));
+      workspace.setItem("learning_bookmarks", JSON.stringify(updated));
     } catch {}
   };
 
@@ -733,9 +739,9 @@ export default function LearningPage() {
     if (!conf) return;
     try {
       // Clear local storage metrics
-      localStorage.removeItem("learning_bookmarks");
-      localStorage.removeItem("learning_history");
-      localStorage.removeItem("learning_daily_goal_claimed_date");
+      workspace.removeItem("learning_bookmarks");
+      workspace.removeItem("learning_history");
+      workspace.removeItem("learning_daily_goal_claimed_date");
       setBookmarks([]);
       setHistoryList([]);
       
@@ -758,7 +764,7 @@ export default function LearningPage() {
     setThreads(updated);
     setActiveThreadId(newThread.id);
     try {
-      localStorage.setItem("learning_chat_threads", JSON.stringify(updated));
+      workspace.setItem("learning_chat_threads", JSON.stringify(updated));
     } catch {}
   };
 
@@ -769,7 +775,7 @@ export default function LearningPage() {
     const updated = threads.filter(t => t.id !== id);
     setThreads(updated);
     try {
-      localStorage.setItem("learning_chat_threads", JSON.stringify(updated));
+      workspace.setItem("learning_chat_threads", JSON.stringify(updated));
     } catch {}
     if (activeThreadId === id) {
       if (updated.length > 0) {
@@ -789,7 +795,7 @@ export default function LearningPage() {
     });
     setThreads(updated);
     try {
-      localStorage.setItem("learning_chat_threads", JSON.stringify(updated));
+      workspace.setItem("learning_chat_threads", JSON.stringify(updated));
     } catch {}
   };
 
@@ -803,7 +809,7 @@ export default function LearningPage() {
     });
     setThreads(updated);
     try {
-      localStorage.setItem("learning_chat_threads", JSON.stringify(updated));
+      workspace.setItem("learning_chat_threads", JSON.stringify(updated));
     } catch {}
   };
 
@@ -845,7 +851,7 @@ export default function LearningPage() {
     });
     setThreads(updatedThreads);
     try {
-      localStorage.setItem("learning_chat_threads", JSON.stringify(updatedThreads));
+      workspace.setItem("learning_chat_threads", JSON.stringify(updatedThreads));
     } catch {}
 
     setChatLoading(true);
@@ -887,7 +893,7 @@ export default function LearningPage() {
       });
       setThreads(finalThreads);
       try {
-        localStorage.setItem("learning_chat_threads", JSON.stringify(finalThreads));
+        workspace.setItem("learning_chat_threads", JSON.stringify(finalThreads));
       } catch {}
     } catch (e) {
       setToastMsg(`Error: ${e?.message || "Failed to send message."}`);

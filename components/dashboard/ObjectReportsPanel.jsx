@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { loadWorkspace } from "../../lib/workspaceClient";
 import {
   BarChart,
   Bar,
@@ -181,14 +182,12 @@ export default function ObjectReportsPanel({
   }, []);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    try {
-      const raw = window.localStorage.getItem("target_audience_history");
-      const parsed = raw ? JSON.parse(raw) : [];
-      setTaHistory(Array.isArray(parsed) ? parsed : []);
-    } catch {
-      setTaHistory([]);
-    }
+    if (activeTab !== "target-audience") return;
+    let live = true;
+    loadWorkspace("audience").then(({ payload }) => {
+      if (live) setTaHistory(payload.target_audience_history || []);
+    }).catch(() => { if (live) setTaHistory([]); });
+    return () => { live = false; };
   }, [activeTab, refreshNonce]);
 
   useEffect(() => {

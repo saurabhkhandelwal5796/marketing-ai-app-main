@@ -24,8 +24,11 @@ insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_typ
 values ('social-images', 'social-images', true, 8388608, array['image/jpeg'])
 on conflict (id) do nothing;
 
--- Access is through authenticated Next.js handlers using the service role.
-revoke all on public.connected_accounts, public.create_post_history from anon, authenticated;
+-- App sessions are verified on the Next.js server. Only its private service role needs access.
+alter table public.connected_accounts enable row level security;
+alter table public.create_post_history enable row level security;
+revoke all on public.connected_accounts, public.create_post_history from public, anon, authenticated;
+grant select, insert, update, delete on public.connected_accounts, public.create_post_history to service_role;
 do $$
 begin
   if to_regclass('public.task_posts') is not null then
